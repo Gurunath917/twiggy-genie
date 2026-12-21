@@ -4,7 +4,7 @@ Twiggy Genie is an AI-powered conversational food ordering assistant under activ
 
 It is designed around a deterministic commerce backend (PostgreSQL, FastAPI, SQLAlchemy, Alembic) with strict safety guardrails for dietary preferences, allergen exclusions, restaurant operating hours, and explicit backend-verified order consent, paired with an MCP tool server and a streaming conversational AI agent.
 
-**Current scope:** Milestones **M1.1–M2.2** are implemented and verified (project foundation, PostgreSQL schema and migrations, FastAPI core, dataset validation and transactional seeding, and user registration/login with Argon2id and HS256 JWTs). Profile management, catalog discovery, cart and order workflows, the `/mcp` server, the conversational agent, the React frontend, the 40-intent evaluation harness, and public deployment are planned in subsequent milestones.
+**Current scope:** Milestones **M1.1–M2.3** are implemented, audited, live-verified locally, and committed (project foundation, PostgreSQL schema and migrations, FastAPI core, dataset validation and transactional seeding, registration/login with Argon2id and HS256 JWTs, and authenticated user profile retrieval and updates). The remainder of **M2** (restaurant discovery and menu browsing), plus cart and order workflows, the `/mcp` server, the conversational agent, the React frontend, the 40-intent evaluation harness, and public deployment are planned in subsequent milestones.
 
 ## Table of Contents
 
@@ -17,8 +17,10 @@ It is designed around a deterministic commerce backend (PostgreSQL, FastAPI, SQL
 - [Local Installation and Setup (Windows PowerShell)](#local-installation-and-setup-windows-powershell)
 - [Environment Variables](#environment-variables)
 - [Implemented API Endpoints](#implemented-api-endpoints)
+- [Swagger Authentication](#swagger-authentication)
 - [Authentication and Security](#authentication-and-security)
 - [Testing](#testing)
+- [Live Verification Status](#live-verification-status)
 - [Demo Access and Deployment](#demo-access-and-deployment)
 - [Architecture Documentation](#architecture-documentation)
 - [AI Usage Log (Day 1)](#ai-usage-log-day-1)
@@ -30,11 +32,15 @@ It is designed around a deterministic commerce backend (PostgreSQL, FastAPI, SQL
 
 | Capability | Status | Notes |
 | --- | --- | --- |
-| Database foundation | Completed | Async SQLAlchemy 2.x models, PostgreSQL 16 schema (14 app tables + `alembic_version`), revision `d6557ed94fa3` |
-| FastAPI application | Completed | App factory, lazy DB engine/session lifecycle, structured JSON logging, error envelopes |
-| Dataset validation and seeding | Completed | Idempotent transactional loader preserving `R###`/`D####` IDs and checksums |
-| Authentication and JWT | Completed | `POST /api/auth/register`, `POST /api/auth/login`, Argon2id, HS256 JWT, IP rate limiting |
-| User profile management | Planned | Registration persists initial profile; dedicated profile read/update endpoints in **M2** |
+| Project foundation | Completed | Repository structure, environment template, and documentation (**M1.1**) |
+| Database foundation | Completed | Async SQLAlchemy 2.x models, PostgreSQL 16 schema (14 app tables + `alembic_version`), revision `d6557ed94fa3` (**M1.2**) |
+| FastAPI application | Completed | App factory, lazy DB engine/session lifecycle, structured JSON logging, error envelopes (**M1.3**) |
+| Dataset validation and seeding | Completed | Idempotent transactional loader preserving `R###`/`D####` IDs and checksums (**M2.1**) |
+| Registration and JWT authentication | Completed | `POST /api/auth/register`, `POST /api/auth/login`, Argon2id, HS256 JWT, IP rate limiting (**M2.2**) |
+| Authenticated profile retrieval | Completed | `GET /api/me` with bearer JWT auth and single-statement profile/allergen snapshot (**M2.3**) |
+| Transactional profile updates | Completed | `PATCH /api/me` with `SELECT FOR UPDATE`, allergen diff sync, and monotonic `updated_at` (**M2.3**) |
+| User ownership enforcement | Completed | JWT-derived identity only; cross-user query/body identity overrides ignored or rejected (**M2.3**) |
+| Profile preference management | Completed | Diet, allergens, city, budget, `address_line`, and paired `lat`/`lng` persistence (**M2.3**) |
 | Restaurant discovery | Planned | Deterministic city, diet, allergen, spice, and IST `open_hours` filtering (**M2**) |
 | Menu browsing | Planned | Restaurant detail and filtered menu endpoints (**M2**) |
 | Cart management | Planned | Row-locked cart mutations, restaurant-switch guard, deterministic diet/allergen/availability validators (**M3**) |
@@ -49,7 +55,7 @@ It is designed around a deterministic commerce backend (PostgreSQL, FastAPI, SQL
 
 ## System Architecture
 
-The diagram below distinguishes the **implemented backend foundation (M1.1–M2.2)** from **planned components (M2–M8)**. Full architectural specifications are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The diagram below distinguishes the **implemented backend foundation (M1.1–M2.3)** from **planned components (remaining M2–M8)**. Full architectural specifications are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ```mermaid
 flowchart LR
@@ -62,8 +68,10 @@ flowchart LR
     subgraph API["FastAPI Process (Implemented Core + Planned Modules)"]
         HEALTH["GET /api/health & /api/health/db (Implemented)"]
         AUTH["POST /api/auth/register & /login (Implemented)"]
+        DEPS["HTTPBearer JWT Auth Dependency (Implemented)"]
+        PROFILE["GET & PATCH /api/me + Profile Service (Implemented)"]
         CORE["Config, Logging Redaction, Error Envelope, Rate Limiter (Implemented)"]
-        CATALOG["Profile, Catalog, Cart & Order Routes (Planned M2-M4)"]
+        CATALOG["Catalog, Cart & Order Routes (Planned M2-M4)"]
         AGENT["Genie Agent & /api/chat SSE (Planned M6)"]
         MCP["Streamable HTTP /mcp Server (Planned M5)"]
     end
@@ -74,6 +82,7 @@ flowchart LR
     end
 
     FE -.-> AUTH
+    FE -.-> PROFILE
     FE -.-> CATALOG
     FE -.-> AGENT
     EVAL -.-> AGENT
@@ -81,10 +90,15 @@ flowchart LR
 
     AUTH --> CORE
     HEALTH --> CORE
+    PROFILE --> DEPS
+    DEPS --> CORE
+    DEPS --> PG
     AUTH --> PG
     HEALTH --> PG
+    PROFILE --> PG
     SEED --> PG
 
+    CATALOG -.-> DEPS
     CATALOG -.-> PG
     MCP -.-> CATALOG
     AGENT -.-> MCP
@@ -129,37 +143,51 @@ twiggy-genie/
 │   │       └── d6557ed94fa3_initial_schema.py
 │   ├── app/
 │   │   ├── main.py
+│   │   ├── __init__.py
 │   │   ├── api/
+│   │   │   ├── __init__.py
+│   │   │   ├── deps.py
 │   │   │   ├── router.py
 │   │   │   └── routes/
+│   │   │       ├── __init__.py
 │   │   │       ├── auth.py
-│   │   │       └── health.py
+│   │   │       ├── health.py
+│   │   │       └── profile.py
 │   │   ├── core/
+│   │   │   ├── __init__.py
 │   │   │   ├── config.py
 │   │   │   ├── errors.py
 │   │   │   ├── logging.py
 │   │   │   ├── rate_limit.py
 │   │   │   └── security.py
 │   │   ├── db/
+│   │   │   ├── __init__.py
 │   │   │   ├── base.py
 │   │   │   ├── errors.py
 │   │   │   ├── session.py
 │   │   │   └── validation.py
 │   │   ├── models/
+│   │   │   ├── __init__.py
+│   │   │   ├── cart.py
 │   │   │   ├── catalog.py
 │   │   │   ├── chat.py
 │   │   │   ├── enums.py
 │   │   │   ├── order.py
 │   │   │   └── user.py
 │   │   ├── schemas/
-│   │   │   └── auth.py
+│   │   │   ├── __init__.py
+│   │   │   ├── auth.py
+│   │   │   └── profile.py
 │   │   └── services/
+│   │       ├── __init__.py
 │   │       ├── auth_service.py
+│   │       ├── profile_service.py
 │   │       └── seed_service.py
 │   └── tests/
 │       ├── test_api_foundation.py
 │       ├── test_auth.py
 │       ├── test_db_schema.py
+│       ├── test_profile.py
 │       └── test_seed.py
 ├── docs/
 │   ├── AGENT_DESIGN.md
@@ -363,6 +391,17 @@ If a database password contains special characters when embedded in `DATABASE_UR
 Interactive OpenAPI / Swagger documentation is available locally at:
 `http://127.0.0.1:8001/docs`
 
+There are **6 implemented application operations** across **5 unique OpenAPI paths**:
+
+| Method | Path | Auth | Summary |
+| --- | --- | --- | --- |
+| `GET` | `/api/health` | Public | Liveness check (no database access) |
+| `GET` | `/api/health/db` | Public | Readiness check executing bounded `SELECT 1` |
+| `POST` | `/api/auth/register` | Public | Register user, profile, and allergens atomically |
+| `POST` | `/api/auth/login` | Public | Authenticate credentials and issue HS256 bearer JWT |
+| `GET` | `/api/me` | Bearer JWT | Retrieve authenticated user identity and profile |
+| `PATCH` | `/api/me` | Bearer JWT | Atomically update authenticated user profile preferences |
+
 ### `GET /api/health`
 Liveness probe (does not access PostgreSQL).
 
@@ -457,12 +496,110 @@ Verifies credentials with Argon2id (using dummy verification for unknown usernam
 }
 ```
 
+### `GET /api/me`
+Returns the authenticated user's identity and profile as a bare `UserOut` object (without the `{"user": ...}` wrapper used by registration). Account identity is derived strictly from the bearer JWT `sub` claim; unexpected query parameters cannot override the target account.
+
+**Request:**
+```http
+GET /api/me HTTP/1.1
+Authorization: Bearer <JWT_TOKEN_PLACEHOLDER>
+```
+
+**Response (`200 OK`):**
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "username": "demo_user_1",
+  "profile": {
+    "diet": "veg",
+    "allergens": ["peanut"],
+    "city": "Bengaluru",
+    "budget": 350,
+    "lat": null,
+    "lng": null
+  }
+}
+```
+
+Allergens are returned sorted deterministically. `password_hash`, `role`, `address_line`, and internal secrets are never exposed.
+
+**Unauthenticated response (`401 Unauthorized`, header `WWW-Authenticate: Bearer`):**
+```json
+{
+  "error": {
+    "code": "UNAUTHENTICATED",
+    "message": "Authentication required.",
+    "details": {}
+  }
+}
+```
+
+### `PATCH /api/me`
+Partially updates the authenticated user's profile and allergen associations in a single atomic transaction.
+
+**Supported mutable fields:** `diet`, `allergens`, `city`, `budget`, `address_line`, `lat`, `lng`.
+
+**Request behavior & validation:**
+- **Omitted fields:** Preserved unchanged.
+- **Explicit `null`:** Allowed for `budget`, `address_line`, and paired `lat` + `lng` to clear stored values; rejected (`422 VALIDATION`) for non-nullable `diet`, `city`, and `allergens`.
+- **Empty allergen list (`[]`):** Clears all allergen associations for the user. Duplicate allergen tokens are deduplicated.
+- **Empty JSON body (`{}`):** Returns `200 OK` with the current profile without issuing writes or advancing `updated_at`.
+- **Repeated identical update:** Returns `200 OK` without advancing `updated_at`.
+- **Strict numeric types:** `budget` rejects booleans, numeric strings, fractional numbers, non-positive values, and values above PostgreSQL INT32 max (`2147483647`). `lat`/`lng` reject booleans, numeric strings, `NaN`, and `±Infinity`, enforce `[-90, 90]` / `[-180, 180]`, and must form a valid pair against locked persisted values.
+- **`address_line`:** Writable and persisted (`VARCHAR(255)`, embedded U+0000 NUL characters rejected with `422`), omitted from the returned `ProfileOut` response.
+- **Immutable/unknown fields:** Any extra field (`id`, `user_id`, `username`, `password`, `password_hash`, `role`, `created_at`, etc.) is rejected with `422 VALIDATION`.
+
+**Example request (`application/json`):**
+```json
+{
+  "budget": 600,
+  "allergens": ["dairy", "soy"]
+}
+```
+
+**Response (`200 OK`):**
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "username": "demo_user_1",
+  "profile": {
+    "diet": "veg",
+    "allergens": ["dairy", "soy"],
+    "city": "Bengaluru",
+    "budget": 600,
+    "lat": null,
+    "lng": null
+  }
+}
+```
+
+Errors return `401 UNAUTHENTICATED` (with `WWW-Authenticate: Bearer`) for missing/invalid/expired/nonexistent-user tokens and `422 VALIDATION` for invalid request payloads.
+
+---
+
+## Swagger Authentication
+
+1. Open `http://127.0.0.1:8001/docs`.
+2. Execute `POST /api/auth/register` with a synthetic local account payload (password `>= 8` characters).
+3. Execute `POST /api/auth/login` with the same credentials.
+4. Copy the returned `token` string from the JSON response (without surrounding quotes).
+5. Click **Authorize** at the top right of Swagger UI.
+6. Paste the raw JWT value into the `HTTPBearer` input field (do not include the `Bearer ` prefix) and click **Authorize**, then **Close**.
+7. Execute `GET /api/me` to inspect the authenticated user's profile.
+8. Execute `PATCH /api/me` with a partial update (for example, `{"budget": 500}`).
+9. Execute `GET /api/me` again to verify persistence.
+
+To clear authorization in Swagger UI, click **Authorize**, click **Logout**, and close the dialog.
+
 ---
 
 ## Authentication and Security
 
 - **Password Hashing:** `argon2-cffi` (`PasswordHasher` Argon2id), offloaded from the async event loop via `asyncio.to_thread`. Unknown-username logins execute a dummy Argon2id verification to reduce timing differences.
 - **JWT Validation:** HS256-only (`PyJWT`) with mandatory `sub`, `iss`, `aud`, and `exp` claims, UUID `sub` parsing, integer UTC epoch-second `iat` validation, and strict future-timestamp rejection. Invalid or malformed tokens return controlled HTTP `401` (`UNAUTHENTICATED`) responses.
+- **Reusable Bearer Dependencies & Isolation:** `backend/app/api/deps.py` provides `HTTPBearer(auto_error=False)` dependencies (`get_current_user_id`, `get_current_user`) returning controlled `401` responses with `WWW-Authenticate: Bearer`. Account identity is derived solely from the verified JWT `sub`; cross-user access or identity spoofing is prevented.
+- **Consistent Retrieval & Strict Partial Updates:** `GET /api/me` loads `User`, `UserProfile`, and `UserAllergen` in a single SQL snapshot (`joinedload`) without exclusive locks. `PATCH /api/me` enforces strict Pydantic v2 validation (`extra="forbid"`, strict numeric checks, non-nullable OpenAPI consistency for `diet`/`city`/`allergens`, and embedded U+0000 NUL rejection in `address_line` on both registration and profile updates).
+- **Atomic Updates, Row Locking & Timestamps:** Profile updates run in a single service-owned transaction with `SELECT ... FOR UPDATE` on `user_profiles`, diffed allergen synchronization, full rollback on failure, and database-side monotonic `updated_at` advancement assigned before allergen DML so premature autoflush cannot regress timestamps. Empty `{}` and identical updates preserve `updated_at`.
 - **Rate Limiting:** Per-IP in-memory sliding-window limiter (`5/min` on `/api/auth/register`, `10/min` on `/api/auth/login`) with bounded key capacity (`429 RATE_LIMITED`).
 - **Database Transaction Handling:** Registration fails fast if `JWT_SECRET` is invalid/missing before writing to the database, and rolls back `users`, `user_profiles`, and `user_allergens` atomically on failure. Duplicate case-insensitive usernames (`uq_users_username_lower`) return `409 CONFLICT`.
 - **Structured Error Responses:** All errors map to `{"error": {"code": ..., "message": ..., "details": ...}}` with sanitized, redacted details; internal defects return a generic `500 INTERNAL_ERROR` without stack traces.
@@ -493,7 +630,7 @@ $env:TEST_DATABASE_URL = python -c "import sys; sys.path.insert(0, 'backend'); f
 
 > **Important:** Standalone Alembic (`backend/alembic/env.py`) loads `DATABASE_URL` from `.env` or the process environment. Setting `TEST_DATABASE_URL` alone does **not** redirect standalone `python -m alembic upgrade head` commands—do not rely on `TEST_DATABASE_URL` with standalone Alembic.
 
-Instead, `TestDatabaseFoundation` (`tests.test_db_schema`) validates `TEST_DATABASE_URL` against `APPROVED_TEST_DB` (`twiggy_genie_m12_test`), verifies `SELECT current_database() == 'twiggy_genie_m12_test'`, redirects `DATABASE_URL` in-process, and runs `alembic upgrade head` automatically. The remaining suites (`tests.test_api_foundation`, `tests.test_seed`, and `tests.test_auth`) do not run migrations and expect the schema to already exist in `twiggy_genie_m12_test`.
+Instead, `TestDatabaseFoundation` (`tests.test_db_schema`) validates `TEST_DATABASE_URL` against `APPROVED_TEST_DB` (`twiggy_genie_m12_test`), verifies `SELECT current_database() == 'twiggy_genie_m12_test'`, redirects `DATABASE_URL` in-process, and runs `alembic upgrade head` automatically. The remaining suites (`tests.test_api_foundation`, `tests.test_seed`, `tests.test_auth`, and `tests.test_profile`) do not run migrations and expect the schema to already exist in `twiggy_genie_m12_test`.
 
 From the **repository root** (`twiggy-genie/`) with `.venv` activated and `$env:TEST_DATABASE_URL` set, run the schema suite first and confirm it succeeds before running the remaining suites:
 
@@ -515,6 +652,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Seed tests failed." }
     python -m unittest tests.test_auth -v
     if ($LASTEXITCODE -ne 0) { throw "Auth tests failed." }
+    python -m unittest tests.test_profile -v
+    if ($LASTEXITCODE -ne 0) { throw "Profile tests failed." }
 } finally {
     Pop-Location
 }
@@ -522,7 +661,7 @@ try {
 
 ### 4. Run the complete regression suite
 
-Once `twiggy_genie_m12_test` has been initialized by step 3, you can run all four test modules together from the repository root (note that `unittest discover` runs modules alphabetically, so a brand-new empty test database must run `tests.test_db_schema` first):
+Once `twiggy_genie_m12_test` has been initialized by step 3, you can run all five test modules together from the repository root (note that `unittest discover` runs modules alphabetically, so a brand-new empty test database must run `tests.test_db_schema` first):
 
 ```powershell
 Push-Location backend
@@ -534,14 +673,36 @@ try {
 }
 ```
 
-### Reported Regression Results (M2.2 Verification)
-Prior to this documentation update, the M2.2 verification run reported **39 tests passed across two consecutive runs**:
+### Reported Regression Results (M2.3 Verification)
+Prior to this documentation update, the M2.3 verification run reported **49 automated tests**:
 - **9** database foundation tests (`test_db_schema.py` — M1.2)
 - **9** API foundation tests (`test_api_foundation.py` — M1.3)
 - **8** dataset and seed tests (`test_seed.py` — M2.1)
 - **13** authentication and security tests (`test_auth.py` — M2.2)
+- **10** user profile and authorization tests (`test_profile.py` — M2.3)
 
-*(These counts reflect the previously recorded M2.2 verification results; tests were not re-executed during README generation.)*
+Reported suite outcomes:
+- Standard regression run 1: **49/49 passed**
+- Standard regression run 2: **49/49 passed**
+- Alternate-order regression (`test_db_schema` before `test_auth` in the same interpreter): **49/49 passed**
+- `python -m pip check`: **passed** (`No broken requirements found.`)
+
+Coverage spans authentication and authorization, cross-user profile isolation, strict request validation boundaries, mid-transaction rollback, concurrent profile updates with lock contention, monotonic timestamp ordering, logging confidentiality, and database migration isolation.
+
+*(These counts reflect the previously recorded M2.3 verification results; tests were not re-executed during this README update.)*
+
+---
+
+## Live Verification Status
+
+Local end-to-end verification has been completed against the running FastAPI server and PostgreSQL 16 instance (no personal user details or credentials are included here):
+
+- Application health (`GET /api/health`) and database health (`GET /api/health/db`)
+- Account registration (`POST /api/auth/register`) and Argon2id password storage
+- Successful login (`POST /api/auth/login`), JWT signature and claims validation
+- Incorrect password rejection and duplicate registration rejection
+- Authenticated profile retrieval (`GET /api/me`) and unauthenticated profile rejection (`401`)
+- Profile budget update and persistence (`PATCH /api/me`), negative budget rejection (`422`), and restoration of the original profile value
 
 ---
 
@@ -576,11 +737,14 @@ Detailed design documents live in `docs/`:
 | **Codex** | Independent source review, security and correctness audits, and regression review |
 
 ### Validation & Corrective Process
-Development followed an iterative cycle combining AI-assisted implementation, independent source audits, corrective implementation, isolated PostgreSQL regression testing against `twiggy_genie_m12_test`, and manual verification of application behavior. Concrete issues identified and corrected through this process include:
+Development followed an iterative cycle combining AI-assisted implementation, independent source audits, corrective implementation, isolated PostgreSQL regression testing against `twiggy_genie_m12_test`, and manual live API verification. AI suggestions were evaluated against approved architecture contracts, source inspection, automated test evidence, and live endpoint checks. Concrete Day 1 issues identified and corrected through this process include:
 - **Database isolation:** Enforcing dual URL parsing (`urlparse` + SQLAlchemy `make_url`) to guarantee mutating tests target only `twiggy_genie_m12_test`.
-- **Migration ordering:** Ensuring clean `downgrade base` / `upgrade head` Alembic round-trips without schema drift.
-- **Authentication rollback:** Verifying `register_user()` fails before DB commit on invalid `JWT_SECRET` and rolls back partial writes atomically on mid-transaction errors.
-- **JWT timestamp validation:** Enforcing integer-only UTC `iat` claims and strict future-time rejection (`401 UNAUTHENTICATED`) instead of unsafe `float()` conversions.
+- **Migration ordering & Alembic logging isolation:** Ensuring clean `downgrade base` / `upgrade head` round-trips without schema drift, and guarding `fileConfig` via `configure_logger` so programmatic migrations do not disable application or Uvicorn loggers.
+- **Authentication & profile rollback:** Verifying `register_user()` fails before DB commit on invalid `JWT_SECRET` and confirming atomic rollback on mid-transaction failures for both registration and profile updates.
+- **JWT timestamp validation & deterministic testing:** Enforcing integer-only UTC `iat` claims with strict future-time rejection (`401 UNAUTHENTICATED`), and pinning both `app.core.security.datetime` and `jwt.api_jwt.datetime` in boundary tests.
+- **Profile API design & transaction ownership:** Keeping `GET`/`PATCH /api/me` on bare `UserOut`, omitting `address_line` from `ProfileOut`, preserving `updated_at` on no-ops, and avoiding commits inside reusable auth dependencies.
+- **Consistent retrieval & row locking:** Switching profile reads to a single-statement `joinedload` snapshot and verifying `SELECT FOR UPDATE` lock contention via `pg_locks`.
+- **Premature autoflush & timestamp ordering:** Moving monotonic `GREATEST(clock_timestamp(), updated_at + INTERVAL '1 microsecond')` assignment before allergen `DELETE` DML so SQLAlchemy autoflush cannot regress `updated_at`.
 - **Logging redaction:** Extending `AccessQuerySanitizingFilter` and `SecretRedactionFilter` to cover descendant loggers, late-registered handlers, access-log exceptions/tracebacks, and non-`eyJ` compact JWT headers.
 
 ---
@@ -588,13 +752,14 @@ Development followed an iterative cycle combining AI-assisted implementation, in
 ## Current Limitations and Roadmap
 
 ### Current Limitations
-- Only health and authentication endpoints (`/api/health`, `/api/health/db`, `/api/auth/register`, `/api/auth/login`) are currently exposed.
+- Six operations across five paths (`/api/health`, `/api/health/db`, `/api/auth/register`, `/api/auth/login`, `GET /api/me`, `PATCH /api/me`) are currently exposed; catalog, cart, order, MCP, and chat endpoints are not yet implemented.
+- `address_line` is writable and persisted via registration and `PATCH /api/me`, but omitted from the returned `ProfileOut` response schema to match the approved `register` / `/api/me` response shape.
 - `docs/API_DESIGN.md` includes a 7-character example password in prose while runtime validation enforces `>= 8` characters (left as a documented non-blocking discrepancy).
 - Logging redaction applies only to application-managed loggers and handlers; third-party handlers installed outside application control are not modified.
 - `frontend/` and `eval/` directories are not yet populated.
 
 ### Remaining Roadmap
-- **M2:** User profile endpoints and deterministic catalog discovery/menu endpoints.
+- **M2 (remaining):** Restaurant discovery, menu browsing, and deterministic dietary, allergen, and IST availability filtering.
 - **M3:** Cart management, row locking, restaurant-switch guard, and dietary/allergen/hours validators.
 - **M4:** Order preview, two-step backend consent (`> ₹2,000`), guarded order placement, ETA calculation, and lifecycle transitions.
 - **M5:** Streamable HTTP `/mcp` server exposing the 8 typed tools.
