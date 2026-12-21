@@ -46,6 +46,13 @@ class RegisterRequest(BaseModel):
             raise ValueError("Password cannot be blank.")
         return value
 
+    @field_validator("address_line")
+    @classmethod
+    def _validate_address_line(cls, value: str | None) -> str | None:
+        if value is not None and "\x00" in value:
+            raise ValueError("address_line cannot contain NUL characters.")
+        return value
+
     @field_validator("allergens")
     @classmethod
     def _deduplicate_allergens(cls, values: list[AllergenEnum]) -> list[AllergenEnum]:

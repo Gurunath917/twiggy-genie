@@ -316,6 +316,7 @@ class TestAuthenticationAndJwt(unittest.TestCase):
                 {**self._register_payload("u5"), "allergens": ["sesame"]},  # invalid allergen
                 {**self._register_payload("u6"), "role": "admin"},  # extra forbidden field
                 {**self._register_payload("u7"), "lat": 12.9, "lng": None},  # unpaired coord
+                {**self._register_payload("u8"), "address_line": "bad\x00addr"},  # embedded NUL
             ]
             for bad in bad_payloads:
                 resp = client.post("/api/auth/register", json=bad)
@@ -862,6 +863,7 @@ class TestAuthenticationAndJwt(unittest.TestCase):
                     "/api/auth/register",
                     "/api/health",
                     "/api/health/db",
+                    "/api/me",
                 ],
             )
 
@@ -1213,59 +1215,86 @@ class TestAuthenticationAndJwt(unittest.TestCase):
 
     def test_11_malformed_jwt_iat_handling(self) -> None:
         uid = uuid4()
-        valid_tok, _ = create_access_token(uid)
-        self.assertEqual(decode_access_token(valid_tok), uid)
-        valid_claims = jwt.decode(
-            valid_tok,
-            SYNTHETIC_JWT_SECRET,
-            algorithms=[SYNTHETIC_JWT_ALGORITHM],
-            issuer=SYNTHETIC_JWT_ISSUER,
-            audience=SYNTHETIC_JWT_AUDIENCE,
-        )
-        self.assertIs(type(valid_claims["iat"]), int)
+        fixed_now = datetime(2026, 6, 15, 12, 0, 0, tzinfo=timezone.utc)
+        fixed_now_int = int(fixed_now.timestamp())
+        exp_ts = fixed_now_int + 300
 
-        now = datetime.now(timezone.utc)
-        now_int = int(now.timestamp())
-        exp_ts = now_int + 300
+        class _FixedDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                if tz is None:
+                    return fixed_now.replace(tzinfo=None)
+                return fixed_now.astimezone(tz)
 
-        invalid_iats: list[object] = [
-            "not-a-number",
-            "123",
-            True,
-            False,
-            [],
-            {},
-            None,
-            now_int + 0.5,  # fractional future within current second
-            now_int - 0.5,  # fractional past
-            now.timestamp() - 10.25,  # fractional past
-            float("nan"),
-            float("inf"),
-            float("-inf"),
-            -1,
-            -(10**400),
-            10**400,
-            2**63,
-            now_int + 1,  # strict future second
-            now_int + 300,  # future minutes
-        ]
-        for bad_iat in invalid_iats:
-            tok = jwt.encode(
-                {
-                    "sub": str(uid),
-                    "iss": SYNTHETIC_JWT_ISSUER,
-                    "aud": SYNTHETIC_JWT_AUDIENCE,
-                    "iat": bad_iat,
-                    "exp": exp_ts,
-                },
+        with (
+            patch("app.core.security.datetime", _FixedDatetime),
+            patch("jwt.api_jwt.datetime", _FixedDatetime),
+        ):
+            valid_tok, _ = create_access_token(uid)
+            self.assertEqual(decode_access_token(valid_tok), uid)
+            valid_claims = jwt.decode(
+                valid_tok,
                 SYNTHETIC_JWT_SECRET,
-                algorithm=SYNTHETIC_JWT_ALGORITHM,
+                algorithms=[SYNTHETIC_JWT_ALGORITHM],
+                issuer=SYNTHETIC_JWT_ISSUER,
+                audience=SYNTHETIC_JWT_AUDIENCE,
             )
-            with self.assertRaises(AppError) as ctx:
-                decode_access_token(tok)
-            self.assertEqual(ctx.exception.status_code, 401)
-            self.assertEqual(ctx.exception.code, "UNAUTHENTICATED")
-            self.assertEqual(ctx.exception.headers, {"WWW-Authenticate": "Bearer"})
+            self.assertIs(type(valid_claims["iat"]), int)
+            self.assertEqual(valid_claims["iat"], fixed_now_int)
+
+            # Exact boundary checks: fixed_now - 1 and fixed_now accepted
+            for ok_iat in (fixed_now_int - 1, fixed_now_int):
+                ok_tok = jwt.encode(
+                    {
+                        "sub": str(uid),
+                        "iss": SYNTHETIC_JWT_ISSUER,
+                        "aud": SYNTHETIC_JWT_AUDIENCE,
+                        "iat": ok_iat,
+                        "exp": exp_ts,
+                    },
+                    SYNTHETIC_JWT_SECRET,
+                    algorithm=SYNTHETIC_JWT_ALGORITHM,
+                )
+                self.assertEqual(decode_access_token(ok_tok), uid)
+
+            invalid_iats: list[object] = [
+                "not-a-number",
+                "123",
+                True,
+                False,
+                [],
+                {},
+                None,
+                fixed_now_int + 0.5,  # fractional future within current second
+                fixed_now_int - 0.5,  # fractional past
+                fixed_now.timestamp() - 10.25,  # fractional past
+                float("nan"),
+                float("inf"),
+                float("-inf"),
+                -1,
+                -(10**400),
+                10**400,
+                2**63,
+                fixed_now_int + 1,  # strict future second
+                fixed_now_int + 300,  # future minutes
+            ]
+            for bad_iat in invalid_iats:
+                tok = jwt.encode(
+                    {
+                        "sub": str(uid),
+                        "iss": SYNTHETIC_JWT_ISSUER,
+                        "aud": SYNTHETIC_JWT_AUDIENCE,
+                        "iat": bad_iat,
+                        "exp": exp_ts,
+                    },
+                    SYNTHETIC_JWT_SECRET,
+                    algorithm=SYNTHETIC_JWT_ALGORITHM,
+                )
+                with self.assertRaises(AppError) as ctx:
+                    decode_access_token(tok)
+                self.assertEqual(ctx.exception.status_code, 401)
+                self.assertEqual(ctx.exception.code, "UNAUTHENTICATED")
+                self.assertEqual(ctx.exception.headers, {"WWW-Authenticate": "Bearer"})
 
 
 if __name__ == "__main__":
