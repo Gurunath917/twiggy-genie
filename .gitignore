@@ -1,0 +1,55 @@
+﻿# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# IDE and operating system
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Test and coverage
+.coverage
+htmlcov/
+
+# Frontend
+node_modules/
+dist/
+build/
+.vite/
+coverage/
+
+# Credentials
+*.pem
+*.key
+*.pfx
+*.p12
+credentials.json
+secrets.json
+
+# Database backups
+*.dump
+*.backup
+*.sql.gz
+backups/
+
+# Python packaging
+*.egg-info/
+.tox/
+.ipynb_checkpoints/
+
+# Local tooling
+.antigravity/
