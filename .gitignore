@@ -53,3 +53,6 @@ backups/
 
 # Local tooling
 .antigravity/
+
+# Competition dataset
+/data/raw/twiggy_genie_v1/
