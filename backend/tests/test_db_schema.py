@@ -78,6 +78,7 @@ class TestDatabaseFoundation(unittest.IsolatedAsyncioTestCase):
             os.environ["DATABASE_URL"] = cls.test_url
             db_session.reset_db_state()
             cls.alembic_cfg = Config(str(BACKEND_DIR / "alembic.ini"))
+            cls.alembic_cfg.attributes["configure_logger"] = False
             asyncio.run(cls._verify_connected_db())
             command.upgrade(cls.alembic_cfg, "head")
             cls._schema_ready = True
@@ -175,6 +176,23 @@ class TestDatabaseFoundation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(Base.metadata.tables), 14)
 
     def test_isolated_migration_round_trip(self) -> None:
+        import logging
+
+        managed_names = (
+            "twiggy_genie",
+            "twiggy_genie.errors",
+            "uvicorn.access",
+            "uvicorn.error",
+            "sqlalchemy.engine",
+        )
+        before_state = {
+            name: (
+                logging.getLogger(name).disabled,
+                list(logging.getLogger(name).handlers),
+                list(logging.getLogger(name).filters),
+            )
+            for name in managed_names
+        }
         try:
             command.downgrade(self.alembic_cfg, "base")
             command.upgrade(self.alembic_cfg, "head")
@@ -182,6 +200,15 @@ class TestDatabaseFoundation(unittest.IsolatedAsyncioTestCase):
         except Exception:
             TestDatabaseFoundation._schema_ready = False
             raise
+        after_state = {
+            name: (
+                logging.getLogger(name).disabled,
+                list(logging.getLogger(name).handlers),
+                list(logging.getLogger(name).filters),
+            )
+            for name in managed_names
+        }
+        self.assertEqual(after_state, before_state)
 
     async def test_no_schema_drift_after_upgrade(self) -> None:
         async with self.engine.connect() as conn:
