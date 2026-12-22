@@ -1184,6 +1184,9 @@ class TestUserProfileAndAuthorization(unittest.TestCase):
                     [
                         "/api/auth/login",
                         "/api/auth/register",
+                        "/api/cart",
+                        "/api/cart/items",
+                        "/api/cart/items/{dish_id}",
                         "/api/health",
                         "/api/health/db",
                         "/api/me",
@@ -1192,7 +1195,7 @@ class TestUserProfileAndAuthorization(unittest.TestCase):
                         "/api/restaurants/{id}/menu",
                     ],
                 )
-                # Exactly 9 operations across 8 paths
+                # Exactly 14 operations across 11 paths
                 ops = sorted(
                     f"{method.upper()} {path}"
                     for path, item in paths.items()
@@ -1202,15 +1205,20 @@ class TestUserProfileAndAuthorization(unittest.TestCase):
                 self.assertEqual(
                     ops,
                     [
+                        "DELETE /api/cart",
+                        "DELETE /api/cart/items/{dish_id}",
+                        "GET /api/cart",
                         "GET /api/health",
                         "GET /api/health/db",
                         "GET /api/me",
                         "GET /api/restaurants",
                         "GET /api/restaurants/{id}",
                         "GET /api/restaurants/{id}/menu",
+                        "PATCH /api/cart/items/{dish_id}",
                         "PATCH /api/me",
                         "POST /api/auth/login",
                         "POST /api/auth/register",
+                        "POST /api/cart/items",
                     ],
                 )
 

@@ -1684,10 +1684,6 @@ class TestCartServiceIntegration(unittest.TestCase):
                             ProfileUpdateRequest(diet=DietEnum.VEG),
                         )
 
-                async def _hold_event(sig: asyncio.Event, gate: asyncio.Event) -> None:
-                    sig.set()
-                    await gate.wait()
-
                 async def _add_nonveg():
                     await asyncio.wait_for(profile_locked.wait(), timeout=5.0)
                     async with sf() as s:

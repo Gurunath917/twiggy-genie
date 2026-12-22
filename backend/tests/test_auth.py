@@ -861,6 +861,9 @@ class TestAuthenticationAndJwt(unittest.TestCase):
                 [
                     "/api/auth/login",
                     "/api/auth/register",
+                    "/api/cart",
+                    "/api/cart/items",
+                    "/api/cart/items/{dish_id}",
                     "/api/health",
                     "/api/health/db",
                     "/api/me",
