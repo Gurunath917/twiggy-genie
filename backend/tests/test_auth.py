@@ -864,6 +864,8 @@ class TestAuthenticationAndJwt(unittest.TestCase):
                     "/api/health",
                     "/api/health/db",
                     "/api/me",
+                    "/api/restaurants",
+                    "/api/restaurants/{id}",
                 ],
             )
 

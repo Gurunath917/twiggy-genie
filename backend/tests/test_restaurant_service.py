@@ -1095,9 +1095,10 @@ class TestRestaurantDiscoveryService(unittest.TestCase):
                     )
                     self.assertEqual(c_blocked, [])
 
-                    # Case D: conservative egg rule (no dish_allergens row)
+                    # Case D: egg-only restaurant must NOT qualify for veg_safe=True;
+                    # default (omitted veg_safe=None) stays False for egg profiles.
                     egg_prof = self._make_profile(city="Bengaluru", diet=DietEnum.EGG)
-                    d_ok = await search_restaurants(
+                    d_veg_safe_blocked = await search_restaurants(
                         s_read,
                         profile=egg_prof,
                         allergen_codes=set(),
@@ -1105,7 +1106,16 @@ class TestRestaurantDiscoveryService(unittest.TestCase):
                         veg_safe=True,
                         now=noon_ist,
                     )
-                    self.assertEqual([r.id for r in d_ok], ["R900"])
+                    self.assertEqual(d_veg_safe_blocked, [])
+                    d_default_ok = await search_restaurants(
+                        s_read,
+                        profile=egg_prof,
+                        allergen_codes=set(),
+                        name_query="Synth Egg Rule",
+                        veg_safe=None,
+                        now=noon_ist,
+                    )
+                    self.assertEqual([r.id for r in d_default_ok], ["R900"])
                     d_blocked = await search_restaurants(
                         s_read,
                         profile=egg_prof,
@@ -1125,8 +1135,27 @@ class TestRestaurantDiscoveryService(unittest.TestCase):
                     )
                     self.assertEqual([r.id for r in d_override], ["R900"])
 
-                    # Case E: nonveg profile with explicit veg_safe=True still checks allergens
+                    # Case E: nonveg-only restaurant must NOT qualify for veg_safe=True;
+                    # default (omitted veg_safe=None) stays False for nonveg profiles.
                     nonveg_prof = self._make_profile(city="Bengaluru", diet=DietEnum.NONVEG)
+                    e_veg_safe_blocked = await search_restaurants(
+                        s_read,
+                        profile=nonveg_prof,
+                        allergen_codes=set(),
+                        name_query="Synth Nonveg Allergen",
+                        veg_safe=True,
+                        now=noon_ist,
+                    )
+                    self.assertEqual(e_veg_safe_blocked, [])
+                    e_default_ok = await search_restaurants(
+                        s_read,
+                        profile=nonveg_prof,
+                        allergen_codes=set(),
+                        name_query="Synth Nonveg Allergen",
+                        veg_safe=None,
+                        now=noon_ist,
+                    )
+                    self.assertEqual([r.id for r in e_default_ok], ["R904"])
                     e_blocked = await search_restaurants(
                         s_read,
                         profile=nonveg_prof,
@@ -1136,15 +1165,6 @@ class TestRestaurantDiscoveryService(unittest.TestCase):
                         now=noon_ist,
                     )
                     self.assertEqual(e_blocked, [])
-                    e_no_alg = await search_restaurants(
-                        s_read,
-                        profile=nonveg_prof,
-                        allergen_codes=set(),
-                        name_query="Synth Nonveg Allergen",
-                        veg_safe=True,
-                        now=noon_ist,
-                    )
-                    self.assertEqual([r.id for r in e_no_alg], ["R904"])
                     e_override = await search_restaurants(
                         s_read,
                         profile=nonveg_prof,

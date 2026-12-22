@@ -3,7 +3,7 @@ from datetime import datetime
 import difflib
 import re
 
-from sqlalchemy import and_, exists, func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
@@ -193,18 +193,15 @@ def _validate_max_price_band(value: int | None) -> int | None:
 
 
 def _build_veg_safe_clause(diet: DietEnum, allergen_codes: set[str]):
-    conditions = [Dish.restaurant_id == Restaurant.id]
-    if diet == DietEnum.VEG:
-        conditions.append(Dish.veg_type == VegTypeEnum.VEG)
-    elif diet == DietEnum.JAIN:
-        conditions.append(
-            and_(Dish.veg_type == VegTypeEnum.VEG, Dish.jain_friendly.is_(True))
-        )
-    elif diet == DietEnum.EGG:
-        conditions.append(Dish.veg_type.in_((VegTypeEnum.VEG, VegTypeEnum.EGG)))
-
-    if "egg" in allergen_codes:
-        conditions.append(Dish.veg_type != VegTypeEnum.EGG)
+    # Per docs/MCP_DESIGN.md §3, veg_safe=True requires at least one veg dish
+    # (and jain_friendly=True for jain callers) that passes all allergen exclusions.
+    # Requiring veg_type == VEG inherently satisfies the conservative egg-allergen rule.
+    conditions = [
+        Dish.restaurant_id == Restaurant.id,
+        Dish.veg_type == VegTypeEnum.VEG,
+    ]
+    if diet == DietEnum.JAIN:
+        conditions.append(Dish.jain_friendly.is_(True))
 
     if allergen_codes:
         has_forbidden_allergen = exists(
