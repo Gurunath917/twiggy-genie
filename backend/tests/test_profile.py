@@ -1189,9 +1189,10 @@ class TestUserProfileAndAuthorization(unittest.TestCase):
                         "/api/me",
                         "/api/restaurants",
                         "/api/restaurants/{id}",
+                        "/api/restaurants/{id}/menu",
                     ],
                 )
-                # Exactly 8 operations across 7 paths
+                # Exactly 9 operations across 8 paths
                 ops = sorted(
                     f"{method.upper()} {path}"
                     for path, item in paths.items()
@@ -1206,6 +1207,7 @@ class TestUserProfileAndAuthorization(unittest.TestCase):
                         "GET /api/me",
                         "GET /api/restaurants",
                         "GET /api/restaurants/{id}",
+                        "GET /api/restaurants/{id}/menu",
                         "PATCH /api/me",
                         "POST /api/auth/login",
                         "POST /api/auth/register",
