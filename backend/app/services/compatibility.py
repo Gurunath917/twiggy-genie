@@ -27,6 +27,15 @@ class CompatibilityPolicy:
     exclude_egg_veg_type: bool
 
 
+@dataclass(frozen=True)
+class DishViolation:
+    """Structured deterministic dietary or allergen violation for a single dish."""
+
+    code: str
+    message: str
+    details: dict[str, object]
+
+
 def resolve_compatibility_policy(
     *,
     diet: DietEnum,
@@ -108,3 +117,62 @@ def build_dish_compatibility_clauses(
         clauses.append(~has_forbidden_allergen)
 
     return clauses
+
+
+def evaluate_dish_violations(
+    *,
+    dish_id: str,
+    dish_veg_type: VegTypeEnum,
+    dish_jain_friendly: bool,
+    dish_allergens: Iterable[str],
+    diet: DietEnum,
+    user_allergens: Iterable[str],
+) -> list[DishViolation]:
+    """Return deterministically ordered dietary and allergen violations for one dish.
+
+    Order:
+    1. DIET_VIOLATION (when veg_type or Jain requirement is incompatible with diet)
+    2. ALLERGEN_VIOLATION (with singular 'allergen' plus sorted complete 'allergens' list,
+       applying the conservative egg-category exclusion even without an explicit tag)
+    """
+    policy = resolve_compatibility_policy(
+        diet=diet,
+        profile_allergens=user_allergens,
+    )
+    violations: list[DishViolation] = []
+
+    diet_allowed = _DIET_ALLOWED_VEG_TYPES[diet]
+    if dish_veg_type not in diet_allowed or (
+        diet == DietEnum.JAIN and not dish_jain_friendly
+    ):
+        violations.append(
+            DishViolation(
+                code="DIET_VIOLATION",
+                message=f"Dish {dish_id} is incompatible with diet '{diet.value}'.",
+                details={
+                    "dish": dish_id,
+                    "veg_type": dish_veg_type.value,
+                    "user_diet": diet.value,
+                },
+            )
+        )
+
+    matched_allergens = set(policy.forbidden_allergens & frozenset(dish_allergens))
+    if policy.exclude_egg_veg_type and dish_veg_type == VegTypeEnum.EGG:
+        matched_allergens.add(AllergenEnum.EGG.value)
+
+    if matched_allergens:
+        sorted_matched = sorted(matched_allergens)
+        violations.append(
+            DishViolation(
+                code="ALLERGEN_VIOLATION",
+                message=f"Dish {dish_id} contains forbidden allergen(s): {', '.join(sorted_matched)}.",
+                details={
+                    "dish": dish_id,
+                    "allergen": sorted_matched[0],
+                    "allergens": sorted_matched,
+                },
+            )
+        )
+
+    return violations
