@@ -1,11 +1,14 @@
 from datetime import datetime
+import re
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.models.enums import EtaSourceEnum
+from app.models.enums import EtaSourceEnum, OrderStatusEnum
 from app.schemas.cart import CartWarningOut
 from app.schemas.profile import PG_INT32_MAX
+
+_FINGERPRINT_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _validate_strict_optional_budget(value: object) -> int | None:
@@ -70,3 +73,79 @@ class OrderPreviewResponse(BaseModel):
     requires_second_confirmation: bool
     cart_version: int
     warnings: list[CartWarningOut]
+
+
+class OrderConsentRequest(BaseModel):
+    """Strict POST /api/orders/confirmations/{confirmation_id}/consent request body."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    step: int
+    order_fingerprint: str
+    total_amount: int
+
+    @field_validator("step", mode="before")
+    @classmethod
+    def _validate_step(cls, value: object) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value not in (1, 2):
+            raise ValueError("step must be integer 1 or 2.")
+        return value
+
+    @field_validator("order_fingerprint", mode="before")
+    @classmethod
+    def _validate_fingerprint(cls, value: object) -> str:
+        if not isinstance(value, str) or not _FINGERPRINT_HEX_RE.fullmatch(value):
+            raise ValueError("order_fingerprint must be 64 lowercase hexadecimal characters.")
+        return value
+
+    @field_validator("total_amount", mode="before")
+    @classmethod
+    def _validate_total_amount(cls, value: object) -> int:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError("total_amount must be a non-negative integer.")
+        if value < 0 or value > PG_INT32_MAX:
+            raise ValueError(f"total_amount must be between 0 and {PG_INT32_MAX}.")
+        return value
+
+
+class OrderConsentResponse(BaseModel):
+    """Approved REST response contract for explicit consent recording."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirmation_id: UUID
+    step: int
+    consented: bool
+    requires_second_confirmation: bool
+    ready_to_place: bool
+
+
+class OrderPlaceRequest(BaseModel):
+    """Strict POST /api/orders placement request body."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirmation_id: UUID
+
+
+class OrderOut(BaseModel):
+    """Public order summary returned on placement."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID
+    status: OrderStatusEnum
+    restaurant_id: str
+    total_amount: int
+    eta_minutes: int
+    eta_source: EtaSourceEnum
+    eta_is_estimated: bool
+    placed_at: datetime
+
+
+class OrderPlaceResponse(BaseModel):
+    """Approved REST response contract for POST /api/orders."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    order: OrderOut

@@ -8,6 +8,7 @@ from pathlib import Path
 import random
 import socket
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -42,6 +43,7 @@ from app.models import (  # noqa: E402
     OrderConfirmation,
     OrderEvent,
     OrderItem,
+    OrderStatusEnum,
     Restaurant,
     User,
     UserAllergen,
@@ -50,6 +52,11 @@ from app.models import (  # noqa: E402
 )
 from app.schemas.cart import CartItemAddRequest  # noqa: E402
 from app.schemas.order import (  # noqa: E402
+    OrderConsentRequest,
+    OrderConsentResponse,
+    OrderOut,
+    OrderPlaceRequest,
+    OrderPlaceResponse,
     OrderPreviewItemOut,
     OrderPreviewRequest,
     OrderPreviewResponse,
@@ -57,11 +64,16 @@ from app.schemas.order import (  # noqa: E402
 )
 from app.schemas.profile import PG_INT32_MAX, ProfileUpdateRequest  # noqa: E402
 from app.services.availability import IST  # noqa: E402
-from app.services.cart_service import add_to_cart  # noqa: E402
+from app.services.cart_service import add_to_cart, clear_cart  # noqa: E402
 from app.services.order_service import (  # noqa: E402
+    _compute_validated_total,
     _fetch_city_centroid,
+    _validate_consent_state,
+    _validate_monetary_int,
     compute_order_fingerprint,
+    place_order,
     preview_order,
+    record_consent,
 )
 from app.services.profile_service import update_user_profile  # noqa: E402
 from app.services.seed_service import seed_catalog, validate_dataset  # noqa: E402
@@ -436,6 +448,69 @@ class TestOrderUnits(unittest.TestCase):
             with self.assertRaises(ValueError, msg=f"Should reject {bad_kw!r}"):
                 compute_order_fingerprint(**dict(base, **bad_kw))  # type: ignore[arg-type]
 
+    def test_03_consent_and_placement_schemas_strict_validation(self) -> None:
+        valid_fp = "a" * 64
+        c1 = OrderConsentRequest(step=1, order_fingerprint=valid_fp, total_amount=1500)
+        self.assertEqual((c1.step, c1.total_amount), (1, 1500))
+        c2 = OrderConsentRequest(step=2, order_fingerprint=valid_fp, total_amount=0)
+        self.assertEqual((c2.step, c2.total_amount), (2, 0))
+
+        for bad_consent in (
+            {"step": True, "order_fingerprint": valid_fp, "total_amount": 100},
+            {"step": 1.0, "order_fingerprint": valid_fp, "total_amount": 100},
+            {"step": "1", "order_fingerprint": valid_fp, "total_amount": 100},
+            {"step": 0, "order_fingerprint": valid_fp, "total_amount": 100},
+            {"step": 3, "order_fingerprint": valid_fp, "total_amount": 100},
+            {"step": 1, "order_fingerprint": "A" * 64, "total_amount": 100},
+            {"step": 1, "order_fingerprint": "a" * 63, "total_amount": 100},
+            {"step": 1, "order_fingerprint": "g" * 64, "total_amount": 100},
+            {"step": 1, "order_fingerprint": valid_fp, "total_amount": True},
+            {"step": 1, "order_fingerprint": valid_fp, "total_amount": -1},
+            {"step": 1, "order_fingerprint": valid_fp, "total_amount": "100"},
+            {"step": 1, "order_fingerprint": valid_fp, "total_amount": PG_INT32_MAX + 1},
+            {"step": 1, "order_fingerprint": valid_fp, "total_amount": 100, "consent_channel": "rest_consent"},
+            {"step": 1, "order_fingerprint": valid_fp, "total_amount": 100, "user_id": str(uuid4())},
+            {"step": 1, "order_fingerprint": valid_fp, "total_amount": 100, "first_consented_at": "2026-01-01T00:00:00Z"},
+        ):
+            with self.assertRaises(ValidationError, msg=f"Should reject {bad_consent!r}"):
+                OrderConsentRequest(**bad_consent)  # type: ignore[arg-type]
+
+        cid = uuid4()
+        p_req = OrderPlaceRequest(confirmation_id=cid)
+        self.assertEqual(p_req.confirmation_id, cid)
+        for bad_place in (
+            {"confirmation_id": cid, "confirmed": True},
+            {"confirmation_id": cid, "consent": True},
+            {"confirmation_id": cid, "user_id": str(uuid4())},
+            {"confirmation_id": cid, "cart_id": str(uuid4())},
+            {"confirmation_id": cid, "total_amount": 100},
+            {"confirmation_id": cid, "price": 100},
+            {"confirmation_id": cid, "status": "PLACED"},
+            {"confirmation_id": cid, "delivery_lat": 12.97, "delivery_lng": 77.59},
+            {"confirmation_id": cid, "restaurant_id": "R001"},
+        ):
+            with self.assertRaises(ValidationError, msg=f"Should reject {bad_place!r}"):
+                OrderPlaceRequest(**bad_place)  # type: ignore[arg-type]
+
+        self.assertEqual(
+            set(OrderConsentResponse.model_fields.keys()),
+            {"confirmation_id", "step", "consented", "requires_second_confirmation", "ready_to_place"},
+        )
+        self.assertEqual(set(OrderPlaceResponse.model_fields.keys()), {"order"})
+        self.assertEqual(
+            set(OrderOut.model_fields.keys()),
+            {
+                "id",
+                "status",
+                "restaurant_id",
+                "total_amount",
+                "eta_minutes",
+                "eta_source",
+                "eta_is_estimated",
+                "placed_at",
+            },
+        )
+
 
 class TestOrderServiceIntegration(unittest.TestCase):
     """M4 Part A transactional order preview integration, rollback, and concurrency tests."""
@@ -775,16 +850,14 @@ class TestOrderServiceIntegration(unittest.TestCase):
                 self.assertEqual(p1.cart_version, 1)
                 self.assertEqual(p1.expires_in_seconds, 300)
                 self.assertEqual(p1.consent_url, f"/orders/confirm/{p1.confirmation_id}")
-                self.assertEqual(
-                    p1.expires_at,
-                    _OPEN_DAY_IST.astimezone(timezone.utc) + timedelta(seconds=300),
-                )
                 self.assertEqual(p1.warnings, [])
-                # Verify internal persistence, no orders, no consent, exact fingerprint
+                # Verify internal persistence, DB-clock lifetime, no orders, no consent, exact fingerprint
                 s1 = await self._snapshot_state(sf, u_cen)
                 self.assertEqual(s1["orders"], [])
                 self.assertEqual(len(s1["items"]), 1)  # type: ignore[arg-type]
                 conf1: OrderConfirmation = s1["confs"][0]  # type: ignore[index]
+                self.assertEqual(p1.expires_at, conf1.created_at + timedelta(seconds=300))
+                self.assertEqual(p1.expires_at, conf1.expires_at)
                 self.assertEqual(conf1.status, ConfirmationStatusEnum.PENDING)
                 self.assertEqual(conf1.delivery_address, "Bengaluru (centroid)")
                 self.assertIsNone(conf1.first_consented_at)
@@ -1720,6 +1793,1492 @@ class TestOrderServiceIntegration(unittest.TestCase):
                 await eng.dispose()
 
         asyncio.run(_run())
+
+    def test_09_consent_thresholds_validation_and_lifecycle(self) -> None:
+        """M4 Part B: Consent thresholds (1999/2000/2001), step rules, duplicates, and rejections."""
+
+        async def _run() -> None:
+            eng = create_async_engine(self.test_url)
+            sf = async_sessionmaker(eng, class_=AsyncSession, expire_on_commit=False)
+            try:
+                # 1. Thresholds: 1999, 2000 (single consent), 2001 (double consent)
+                try:
+                    for target_price, expected_second in ((1999, False), (2000, False), (2001, True)):
+                        async with eng.begin() as conn:
+                            await _verify_connected_test_db(conn)
+                            await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=target_price))
+                        u_t = await self._create_user(sf, budget_max=5000)
+                        async with sf() as s:
+                            await add_to_cart(s, u_t, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                        async with sf() as s:
+                            prev = await preview_order(s, u_t, now=_OPEN_DAY_IST)
+
+                        # Step 2 before step 1 rejected (422 VALIDATION)
+                        async with sf() as s:
+                            with self.assertRaises(AppError) as ctx_s2_early:
+                                await record_consent(
+                                    s,
+                                    u_t,
+                                    prev.confirmation_id,
+                                    OrderConsentRequest(
+                                        step=2,
+                                        order_fingerprint=prev.order_fingerprint,
+                                        total_amount=prev.total_amount,
+                                    ),
+                                    now=_OPEN_DAY_IST + timedelta(seconds=2),
+                                )
+                        self.assertEqual(ctx_s2_early.exception.status_code, 422)
+                        self.assertEqual(ctx_s2_early.exception.code, "VALIDATION")
+
+                        # Step 1 consent succeeds
+                        async with sf() as s:
+                            c1 = await record_consent(
+                                s,
+                                u_t,
+                                prev.confirmation_id,
+                                OrderConsentRequest(
+                                    step=1,
+                                    order_fingerprint=prev.order_fingerprint,
+                                    total_amount=prev.total_amount,
+                                ),
+                                now=_OPEN_DAY_IST + timedelta(seconds=5),
+                            )
+                        self.assertEqual(c1.confirmation_id, prev.confirmation_id)
+                        self.assertEqual(c1.step, 1)
+                        self.assertTrue(c1.consented)
+                        self.assertEqual(c1.requires_second_confirmation, expected_second)
+                        self.assertEqual(c1.ready_to_place, not expected_second)
+
+                        # Duplicate step 1 rejected (409 CONSENT_ALREADY_RECORDED), never becomes step 2
+                        async with sf() as s:
+                            with self.assertRaises(AppError) as ctx_dup1:
+                                await record_consent(
+                                    s,
+                                    u_t,
+                                    prev.confirmation_id,
+                                    OrderConsentRequest(
+                                        step=1,
+                                        order_fingerprint=prev.order_fingerprint,
+                                        total_amount=prev.total_amount,
+                                    ),
+                                    now=_OPEN_DAY_IST + timedelta(seconds=8),
+                                )
+                        self.assertEqual(ctx_dup1.exception.status_code, 409)
+                        self.assertEqual(ctx_dup1.exception.code, "CONSENT_ALREADY_RECORDED")
+
+                        if not expected_second:
+                            # Step 2 on <= 2000 rejected (422 VALIDATION)
+                            async with sf() as s:
+                                with self.assertRaises(AppError) as ctx_low_s2:
+                                    await record_consent(
+                                        s,
+                                        u_t,
+                                        prev.confirmation_id,
+                                        OrderConsentRequest(
+                                            step=2,
+                                            order_fingerprint=prev.order_fingerprint,
+                                            total_amount=prev.total_amount,
+                                        ),
+                                        now=_OPEN_DAY_IST + timedelta(seconds=10),
+                                    )
+                            self.assertEqual(ctx_low_s2.exception.status_code, 422)
+                            self.assertEqual(ctx_low_s2.exception.code, "VALIDATION")
+                        else:
+                            # Step 2 on > 2000 succeeds and marks ready_to_place=True
+                            async with sf() as s:
+                                c2 = await record_consent(
+                                    s,
+                                    u_t,
+                                    prev.confirmation_id,
+                                    OrderConsentRequest(
+                                        step=2,
+                                        order_fingerprint=prev.order_fingerprint,
+                                        total_amount=prev.total_amount,
+                                    ),
+                                    now=_OPEN_DAY_IST + timedelta(seconds=10),
+                                )
+                            self.assertEqual(c2.step, 2)
+                            self.assertTrue(c2.consented)
+                            self.assertTrue(c2.requires_second_confirmation)
+                            self.assertTrue(c2.ready_to_place)
+
+                            # Duplicate step 2 rejected
+                            async with sf() as s:
+                                with self.assertRaises(AppError) as ctx_dup2:
+                                    await record_consent(
+                                        s,
+                                        u_t,
+                                        prev.confirmation_id,
+                                        OrderConsentRequest(
+                                            step=2,
+                                            order_fingerprint=prev.order_fingerprint,
+                                            total_amount=prev.total_amount,
+                                        ),
+                                        now=_OPEN_DAY_IST + timedelta(seconds=12),
+                                    )
+                            self.assertEqual(ctx_dup2.exception.status_code, 409)
+                            self.assertEqual(ctx_dup2.exception.code, "CONSENT_ALREADY_RECORDED")
+
+                        snap = await self._snapshot_state(sf, u_t)
+                        self.assertEqual(snap["orders"], [])
+                        conf_row: OrderConfirmation = snap["confs"][0]  # type: ignore[index]
+                        self.assertEqual(conf_row.consent_channel, "rest_consent")
+                        self.assertIsNotNone(conf_row.first_consented_at)
+                        if expected_second:
+                            self.assertIsNotNone(conf_row.second_consented_at)
+                            self.assertGreaterEqual(conf_row.second_consented_at, conf_row.first_consented_at)  # type: ignore[operator]
+                        else:
+                            self.assertIsNone(conf_row.second_consented_at)
+                        print(
+                            f"M4B consent threshold={target_price} second={expected_second} "
+                            f"ready={c2.ready_to_place if expected_second else c1.ready_to_place}"
+                        )
+                finally:
+                    async with eng.begin() as conn:
+                        await _verify_connected_test_db(conn)
+                        await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=150))
+
+                # 2. Mismatches, unknown, cross-user, expired (no expiry extension), superseded, consumed
+                u_a = await self._create_user(sf, budget_max=5000)
+                u_b = await self._create_user(sf, budget_max=5000)
+                async with sf() as s:
+                    await add_to_cart(s, u_a, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                async with sf() as s:
+                    p_old = await preview_order(s, u_a, now=_OPEN_DAY_IST)
+                    p_cur = await preview_order(s, u_a, now=_OPEN_DAY_IST + timedelta(seconds=5))
+
+                bad_req = OrderConsentRequest(
+                    step=1,
+                    order_fingerprint="0" * 64,
+                    total_amount=p_cur.total_amount,
+                )
+                bad_amt_req = OrderConsentRequest(
+                    step=1,
+                    order_fingerprint=p_cur.order_fingerprint,
+                    total_amount=p_cur.total_amount + 1,
+                )
+                good_cur_req = OrderConsentRequest(
+                    step=1,
+                    order_fingerprint=p_cur.order_fingerprint,
+                    total_amount=p_cur.total_amount,
+                )
+                for label, uid_arg, cid_arg, req_arg, clock_arg, expected_code in (
+                    ("wrong_fp", u_a, p_cur.confirmation_id, bad_req, _OPEN_DAY_IST + timedelta(seconds=6), "CONFIRMATION_INVALID"),
+                    ("wrong_total", u_a, p_cur.confirmation_id, bad_amt_req, _OPEN_DAY_IST + timedelta(seconds=6), "CONFIRMATION_INVALID"),
+                    ("unknown_cid", u_a, uuid4(), good_cur_req, _OPEN_DAY_IST + timedelta(seconds=6), "CONFIRMATION_INVALID"),
+                    ("cross_user", u_b, p_cur.confirmation_id, good_cur_req, _OPEN_DAY_IST + timedelta(seconds=6), "CONFIRMATION_INVALID"),
+                    (
+                        "superseded",
+                        u_a,
+                        p_old.confirmation_id,
+                        OrderConsentRequest(step=1, order_fingerprint=p_old.order_fingerprint, total_amount=p_old.total_amount),
+                        _OPEN_DAY_IST + timedelta(seconds=6),
+                        "CONFIRMATION_EXPIRED",
+                    ),
+                ):
+                    async with sf() as s:
+                        with self.assertRaises(AppError, msg=label) as ctx:
+                            await record_consent(s, uid_arg, cid_arg, req_arg, now=clock_arg)
+                    self.assertEqual(ctx.exception.status_code, 409, label)
+                    self.assertEqual(ctx.exception.code, expected_code, label)
+
+                # DB-clock expired boundary on separate confirmation (never extends expires_at)
+                u_exp = await self._create_user(sf, budget_max=5000)
+                async with sf() as s:
+                    await add_to_cart(s, u_exp, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                async with sf() as s:
+                    p_exp = await preview_order(s, u_exp, now=_OPEN_DAY_IST)
+                async with eng.begin() as conn:
+                    await _verify_connected_test_db(conn)
+                    await conn.execute(
+                        update(OrderConfirmation)
+                        .where(OrderConfirmation.confirmation_id == p_exp.confirmation_id)
+                        .values(expires_at=text("clock_timestamp()"))
+                    )
+                exp_before = (await self._snapshot_state(sf, u_exp))["confs"][0].expires_at  # type: ignore[index]
+                async with sf() as s:
+                    with self.assertRaises(AppError) as ctx_exp_b:
+                        await record_consent(
+                            s,
+                            u_exp,
+                            p_exp.confirmation_id,
+                            OrderConsentRequest(step=1, order_fingerprint=p_exp.order_fingerprint, total_amount=p_exp.total_amount),
+                            now=_OPEN_DAY_IST,
+                        )
+                self.assertEqual((ctx_exp_b.exception.status_code, ctx_exp_b.exception.code), (409, "CONFIRMATION_EXPIRED"))
+                exp_after = (await self._snapshot_state(sf, u_exp))["confs"][0]  # type: ignore[index]
+                self.assertEqual(exp_after.expires_at, exp_before)
+                self.assertIsNone(exp_after.first_consented_at)
+                self.assertIsNone(exp_after.consent_channel)
+
+                # Confirm consent never extends expires_at
+                async with sf() as s:
+                    await record_consent(s, u_a, p_cur.confirmation_id, good_cur_req, now=_OPEN_DAY_IST + timedelta(seconds=10))
+                snap_a = await self._snapshot_state(sf, u_a)
+                cur_conf = next(c for c in snap_a["confs"] if c.confirmation_id == p_cur.confirmation_id)  # type: ignore[attr-defined]
+                self.assertEqual(cur_conf.expires_at, p_cur.expires_at)
+                self.assertLessEqual(cur_conf.created_at, cur_conf.first_consented_at)
+                self.assertLess(cur_conf.first_consented_at, cur_conf.expires_at)
+
+                # Consumed confirmation -> 409 CONFIRMATION_REPLAYED
+                async with sf() as s:
+                    await place_order(s, u_a, OrderPlaceRequest(confirmation_id=p_cur.confirmation_id), now=_OPEN_DAY_IST + timedelta(seconds=15))
+                async with sf() as s:
+                    with self.assertRaises(AppError) as ctx_cons:
+                        await record_consent(s, u_a, p_cur.confirmation_id, good_cur_req, now=_OPEN_DAY_IST + timedelta(seconds=20))
+                self.assertEqual(ctx_cons.exception.status_code, 409)
+                self.assertEqual(ctx_cons.exception.code, "CONFIRMATION_REPLAYED")
+            finally:
+                await eng.dispose()
+
+        asyncio.run(_run())
+
+    def test_10_placement_snapshots_reset_and_drift_rejections(self) -> None:
+        """M4 Part B: Single/double placement, immutable snapshots, cart reset, and drift rejections."""
+
+        async def _run() -> None:
+            eng = create_async_engine(self.test_url)
+            sf = async_sessionmaker(eng, class_=AsyncSession, expire_on_commit=False)
+            try:
+                # 1. Single-consent placement + historical snapshot preservation
+                u1 = await self._create_user(
+                    sf, diet=DietEnum.VEG, city="Bengaluru", budget_max=2000, address_line="12 MG Road", lat=12.97, lng=77.59
+                )
+                async with sf() as s:
+                    await add_to_cart(s, u1, CartItemAddRequest(dish_id="D9950", quantity=2), now=_OPEN_DAY_IST)
+                async with sf() as s:
+                    p_sup = await preview_order(s, u1, now=_OPEN_DAY_IST)
+                    p1 = await preview_order(s, u1, now=_OPEN_DAY_IST + timedelta(seconds=2))
+
+                # Placement without consent -> 409 CONSENT_REQUIRED
+                async with sf() as s:
+                    with self.assertRaises(AppError) as ctx_nocons:
+                        await place_order(s, u1, OrderPlaceRequest(confirmation_id=p1.confirmation_id), now=_OPEN_DAY_IST + timedelta(seconds=5))
+                self.assertEqual(ctx_nocons.exception.status_code, 409)
+                self.assertEqual(ctx_nocons.exception.code, "CONSENT_REQUIRED")
+
+                # Superseded confirmation -> 409 CONFIRMATION_EXPIRED
+                async with sf() as s:
+                    with self.assertRaises(AppError) as ctx_sup:
+                        await place_order(s, u1, OrderPlaceRequest(confirmation_id=p_sup.confirmation_id), now=_OPEN_DAY_IST + timedelta(seconds=5))
+                self.assertEqual(ctx_sup.exception.status_code, 409)
+                self.assertEqual(ctx_sup.exception.code, "CONFIRMATION_EXPIRED")
+
+                # Record consent and place
+                async with sf() as s:
+                    await record_consent(
+                        s,
+                        u1,
+                        p1.confirmation_id,
+                        OrderConsentRequest(step=1, order_fingerprint=p1.order_fingerprint, total_amount=p1.total_amount),
+                        now=_OPEN_DAY_IST + timedelta(seconds=6),
+                    )
+                place_ts = _OPEN_DAY_IST + timedelta(seconds=10)
+                async with sf() as s:
+                    placed = await place_order(s, u1, OrderPlaceRequest(confirmation_id=p1.confirmation_id), now=place_ts)
+
+                self.assertEqual(placed.order.status, OrderStatusEnum.PLACED)
+                self.assertEqual(placed.order.restaurant_id, "R950")
+                self.assertEqual(placed.order.total_amount, 300)
+                self.assertEqual(placed.order.eta_minutes, 17)
+                self.assertEqual(placed.order.eta_source, EtaSourceEnum.USER_COORDINATES)
+                self.assertFalse(placed.order.eta_is_estimated)
+
+                # Fresh independent readback: Order, OrderItem, OrderEvent, OrderConfirmation, Cart
+                async with sf() as check_s:
+                    ord_row = (await check_s.execute(select(Order).where(Order.id == placed.order.id))).scalar_one()
+                    ord_items = (await check_s.execute(select(OrderItem).where(OrderItem.order_id == placed.order.id))).scalars().all()
+                    ord_events = (await check_s.execute(select(OrderEvent).where(OrderEvent.order_id == placed.order.id))).scalars().all()
+                    conf_row = (await check_s.execute(select(OrderConfirmation).where(OrderConfirmation.confirmation_id == p1.confirmation_id))).scalar_one()
+                    cart_row = (await check_s.execute(select(Cart).where(Cart.user_id == u1))).scalar_one()
+                    cart_items_left = (await check_s.execute(select(CartItem).where(CartItem.cart_id == cart_row.id))).scalars().all()
+
+                self.assertEqual(ord_row.user_id, u1)
+                self.assertEqual(ord_row.confirmation_id, p1.confirmation_id)
+                self.assertEqual(ord_row.delivery_address, "12 MG Road")
+                self.assertEqual((float(ord_row.delivery_lat), float(ord_row.delivery_lng)), (12.97, 77.59))
+                self.assertEqual(len(ord_items), 1)
+                self.assertEqual((ord_items[0].dish_id, ord_items[0].dish_name, ord_items[0].quantity, ord_items[0].unit_price), ("D9950", "Order Veg Control", 2, 150))
+                self.assertEqual(sum(i.quantity * i.unit_price for i in ord_items), ord_row.total_amount)
+                self.assertEqual(len(ord_events), 1)
+                self.assertIsNone(ord_events[0].from_status)
+                self.assertEqual(ord_events[0].to_status, OrderStatusEnum.PLACED)
+                self.assertEqual(conf_row.status, ConfirmationStatusEnum.CONSUMED)
+                self.assertEqual(conf_row.order_id, ord_row.id)
+                self.assertIsNotNone(conf_row.consumed_at)
+                self.assertLessEqual(conf_row.created_at, conf_row.first_consented_at)
+                self.assertLessEqual(conf_row.first_consented_at, placed.order.placed_at)
+                self.assertLessEqual(placed.order.placed_at, conf_row.consumed_at)
+                self.assertLess(conf_row.consumed_at, conf_row.expires_at)
+                self.assertEqual(cart_row.status, "ACTIVE")
+                self.assertIsNone(cart_row.restaurant_id)
+                self.assertEqual(int(cart_row.version), 2)
+                self.assertEqual(cart_items_left, [])
+
+                # Replay on consumed confirmation returns 409 CONFIRMATION_REPLAYED (not EMPTY_CART!)
+                async with sf() as s:
+                    with self.assertRaises(AppError) as ctx_rep:
+                        await place_order(s, u1, OrderPlaceRequest(confirmation_id=p1.confirmation_id), now=place_ts + timedelta(seconds=2))
+                self.assertEqual(ctx_rep.exception.status_code, 409)
+                self.assertEqual(ctx_rep.exception.code, "CONFIRMATION_REPLAYED")
+
+                # Historical order snapshot immune to subsequent catalog price & name edits
+                try:
+                    async with eng.begin() as conn:
+                        await _verify_connected_test_db(conn)
+                        await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=999, name="Mutated Dish Name"))
+                    async with sf() as check_s:
+                        oi_after = (await check_s.execute(select(OrderItem).where(OrderItem.order_id == placed.order.id))).scalar_one()
+                    self.assertEqual((oi_after.dish_name, oi_after.unit_price), ("Order Veg Control", 150))
+                finally:
+                    async with eng.begin() as conn:
+                        await _verify_connected_test_db(conn)
+                        await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=150, name="Order Veg Control"))
+
+                # 2. High-value (>2000) order placement: missing step 2 -> SECOND_CONSENT_REQUIRED, with step 2 -> PLACED
+                try:
+                    async with eng.begin() as conn:
+                        await _verify_connected_test_db(conn)
+                        await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=2001))
+                    u_hi = await self._create_user(sf, budget_max=5000)
+                    async with sf() as s:
+                        await add_to_cart(s, u_hi, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                    async with sf() as s:
+                        p_hi = await preview_order(s, u_hi, now=_OPEN_DAY_IST)
+                    async with sf() as s:
+                        await record_consent(
+                            s,
+                            u_hi,
+                            p_hi.confirmation_id,
+                            OrderConsentRequest(step=1, order_fingerprint=p_hi.order_fingerprint, total_amount=2001),
+                            now=_OPEN_DAY_IST + timedelta(seconds=2),
+                        )
+                    async with sf() as s:
+                        with self.assertRaises(AppError) as ctx_s2_req:
+                            await place_order(s, u_hi, OrderPlaceRequest(confirmation_id=p_hi.confirmation_id), now=_OPEN_DAY_IST + timedelta(seconds=4))
+                    self.assertEqual(ctx_s2_req.exception.status_code, 409)
+                    self.assertEqual(ctx_s2_req.exception.code, "SECOND_CONSENT_REQUIRED")
+
+                    async with sf() as s:
+                        await record_consent(
+                            s,
+                            u_hi,
+                            p_hi.confirmation_id,
+                            OrderConsentRequest(step=2, order_fingerprint=p_hi.order_fingerprint, total_amount=2001),
+                            now=_OPEN_DAY_IST + timedelta(seconds=6),
+                        )
+                    async with sf() as s:
+                        placed_hi = await place_order(s, u_hi, OrderPlaceRequest(confirmation_id=p_hi.confirmation_id), now=_OPEN_DAY_IST + timedelta(seconds=8))
+                    self.assertEqual(placed_hi.order.total_amount, 2001)
+                finally:
+                    async with eng.begin() as conn:
+                        await _verify_connected_test_db(conn)
+                        await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=150))
+
+                # 3. Drift rejections after consent: price, diet, allergen, city, budget, address, coords, closed, out-of-hours, cart change
+                async def _prep_consented(dish_id: str = "D9950") -> tuple[UUID, OrderPreviewResponse]:
+                    u_d = await self._create_user(sf, diet=DietEnum.NONVEG, city="Bengaluru", budget_max=1000, address_line="Addr 1", lat=12.97, lng=77.59)
+                    async with sf() as s:
+                        await add_to_cart(s, u_d, CartItemAddRequest(dish_id=dish_id, quantity=1), now=_OPEN_DAY_IST)
+                    async with sf() as s:
+                        pv = await preview_order(s, u_d, now=_OPEN_DAY_IST)
+                    async with sf() as s:
+                        await record_consent(
+                            s,
+                            u_d,
+                            pv.confirmation_id,
+                            OrderConsentRequest(step=1, order_fingerprint=pv.order_fingerprint, total_amount=pv.total_amount),
+                            now=_OPEN_DAY_IST + timedelta(seconds=2),
+                        )
+                    return u_d, pv
+
+                # Price drift -> CONFIRMATION_STALE
+                u_pr, p_pr = await _prep_consented()
+                try:
+                    async with eng.begin() as conn:
+                        await _verify_connected_test_db(conn)
+                        await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=175))
+                    async with sf() as s:
+                        with self.assertRaises(AppError) as ctx:
+                            await place_order(s, u_pr, OrderPlaceRequest(confirmation_id=p_pr.confirmation_id), now=_OPEN_DAY_IST + timedelta(seconds=5))
+                    self.assertEqual((ctx.exception.status_code, ctx.exception.code), (409, "CONFIRMATION_STALE"))
+                finally:
+                    async with eng.begin() as conn:
+                        await _verify_connected_test_db(conn)
+                        await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=150))
+
+                # Profile/delivery drifts -> CONFIRMATION_STALE
+                for label, prof_vals, add_alg in (
+                    ("diet_drift", {"diet": DietEnum.VEG}, None),
+                    ("allergen_drift", {}, "peanut"),
+                    ("city_drift", {"city": "Mumbai"}, None),
+                    ("budget_drift", {"budget_max": 500}, None),
+                    ("address_drift", {"address_line": "Addr 2"}, None),
+                    ("coord_drift", {"lat": 12.98, "lng": 77.60}, None),
+                ):
+                    u_df, p_df = await _prep_consented("D9951" if add_alg else "D9950")
+                    async with eng.begin() as conn:
+                        await _verify_connected_test_db(conn)
+                        if prof_vals:
+                            await conn.execute(update(UserProfile).where(UserProfile.user_id == u_df).values(**prof_vals))
+                        if add_alg:
+                            await conn.execute(UserAllergen.__table__.insert().values(user_id=u_df, allergen_code=add_alg))
+                    async with sf() as s:
+                        with self.assertRaises(AppError, msg=label) as ctx:
+                            await place_order(s, u_df, OrderPlaceRequest(confirmation_id=p_df.confirmation_id), now=_OPEN_DAY_IST + timedelta(seconds=5))
+                    self.assertEqual((ctx.exception.status_code, ctx.exception.code), (409, "CONFIRMATION_STALE"), label)
+
+                # Closed & out-of-hours -> 409 RESTAURANT_CLOSED
+                u_cl, p_cl = await _prep_consented()
+                async with sf() as s:
+                    with self.assertRaises(AppError) as ctx_ooh:
+                        await place_order(s, u_cl, OrderPlaceRequest(confirmation_id=p_cl.confirmation_id), now=_EARLY_MORNING_IST)
+                self.assertEqual((ctx_ooh.exception.status_code, ctx_ooh.exception.code), (409, "RESTAURANT_CLOSED"))
+                try:
+                    async with eng.begin() as conn:
+                        await _verify_connected_test_db(conn)
+                        await conn.execute(update(Restaurant).where(Restaurant.id == "R950").values(is_open=False))
+                    async with sf() as s:
+                        with self.assertRaises(AppError) as ctx_cls:
+                            await place_order(s, u_cl, OrderPlaceRequest(confirmation_id=p_cl.confirmation_id), now=_OPEN_DAY_IST + timedelta(seconds=5))
+                    self.assertEqual((ctx_cls.exception.status_code, ctx_cls.exception.code), (409, "RESTAURANT_CLOSED"))
+                finally:
+                    async with eng.begin() as conn:
+                        await _verify_connected_test_db(conn)
+                        await conn.execute(update(Restaurant).where(Restaurant.id == "R950").values(is_open=True))
+
+                # Cart version bump, restaurant switch, cleared cart (with PENDING confirmation) -> 409 CART_CHANGED
+                u_cc, p_cc = await _prep_consented()
+                async with eng.begin() as conn:
+                    await _verify_connected_test_db(conn)
+                    await conn.execute(update(Cart).where(Cart.user_id == u_cc).values(version=99))
+                async with sf() as s:
+                    with self.assertRaises(AppError) as ctx_cv:
+                        await place_order(s, u_cc, OrderPlaceRequest(confirmation_id=p_cc.confirmation_id), now=_OPEN_DAY_IST + timedelta(seconds=5))
+                self.assertEqual((ctx_cv.exception.status_code, ctx_cv.exception.code), (409, "CART_CHANGED"))
+
+                async with eng.begin() as conn:
+                    await _verify_connected_test_db(conn)
+                    await conn.execute(update(Cart).where(Cart.user_id == u_cc).values(version=1, restaurant_id="R001"))
+                async with sf() as s:
+                    with self.assertRaises(AppError) as ctx_sw:
+                        await place_order(s, u_cc, OrderPlaceRequest(confirmation_id=p_cc.confirmation_id), now=_OPEN_DAY_IST + timedelta(seconds=6))
+                self.assertEqual((ctx_sw.exception.status_code, ctx_sw.exception.code), (409, "CART_CHANGED"))
+
+                async with eng.begin() as conn:
+                    await _verify_connected_test_db(conn)
+                    await conn.execute(update(Cart).where(Cart.user_id == u_cc).values(restaurant_id="R950"))
+                    await conn.execute(delete(CartItem).where(CartItem.dish_id == "D9950"))
+                async with sf() as s:
+                    with self.assertRaises(AppError) as ctx_clr:
+                        await place_order(s, u_cc, OrderPlaceRequest(confirmation_id=p_cc.confirmation_id), now=_OPEN_DAY_IST + timedelta(seconds=7))
+                self.assertEqual((ctx_clr.exception.status_code, ctx_clr.exception.code), (409, "CART_CHANGED"))
+
+                # Service-level clear_cart also expires PENDING confirmations -> 409 CONFIRMATION_EXPIRED
+                u_clr2, p_clr2 = await _prep_consented()
+                async with sf() as s:
+                    await clear_cart(s, u_clr2)
+                async with sf() as s:
+                    with self.assertRaises(AppError) as ctx_clr2:
+                        await place_order(s, u_clr2, OrderPlaceRequest(confirmation_id=p_clr2.confirmation_id), now=_OPEN_DAY_IST + timedelta(seconds=8))
+                self.assertEqual((ctx_clr2.exception.status_code, ctx_clr2.exception.code), (409, "CONFIRMATION_EXPIRED"))
+
+                # Dish compatibility change after preview (without profile change) -> 422 ALLERGEN_VIOLATION
+                u_dc, p_dc = await self._create_user(sf, diet=DietEnum.NONVEG, allergens=["peanut"], budget_max=5000), None
+                async with sf() as s:
+                    await add_to_cart(s, u_dc, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                async with sf() as s:
+                    p_dc = await preview_order(s, u_dc, now=_OPEN_DAY_IST)
+                async with sf() as s:
+                    await record_consent(
+                        s,
+                        u_dc,
+                        p_dc.confirmation_id,
+                        OrderConsentRequest(step=1, order_fingerprint=p_dc.order_fingerprint, total_amount=p_dc.total_amount),
+                        now=_OPEN_DAY_IST + timedelta(seconds=2),
+                    )
+                try:
+                    async with eng.begin() as conn:
+                        await _verify_connected_test_db(conn)
+                        await conn.execute(DishAllergen.__table__.insert().values(dish_id="D9950", allergen_code="peanut"))
+                    async with sf() as s:
+                        with self.assertRaises(AppError) as ctx_alg:
+                            await place_order(s, u_dc, OrderPlaceRequest(confirmation_id=p_dc.confirmation_id), now=_OPEN_DAY_IST + timedelta(seconds=5))
+                    self.assertEqual((ctx_alg.exception.status_code, ctx_alg.exception.code), (422, "ALLERGEN_VIOLATION"))
+                finally:
+                    async with eng.begin() as conn:
+                        await _verify_connected_test_db(conn)
+                        await conn.execute(delete(DishAllergen).where(DishAllergen.dish_id == "D9950", DishAllergen.allergen_code == "peanut"))
+
+                # Missing user (401), connectivity errors (503 DATABASE_UNAVAILABLE),
+                # and exact propagation of ProgrammingError, IntegrityError, RuntimeError, CancelledError (F-07)
+                async with sf() as s:
+                    with self.assertRaises(AppError) as ctx_mu:
+                        await place_order(s, uuid4(), OrderPlaceRequest(confirmation_id=uuid4()), now=_OPEN_DAY_IST)
+                self.assertEqual((ctx_mu.exception.status_code, ctx_mu.exception.code), (401, "UNAUTHENTICATED"))
+
+                driver_exc = sa_asyncpg.AsyncAdapt_asyncpg_dbapi.Error("connection closed")
+                driver_exc.__cause__ = asyncpg.ConnectionDoesNotExistError("connection closed")
+                shared_dbapi = DBAPIError("SELECT 1", {}, driver_exc)
+                shared_dbapi.__cause__ = driver_exc
+                op_gai = OperationalError("SELECT 1", {}, socket.gaierror(-2, "dns"))
+                for conn_exc in (socket.gaierror(-2, "dns"), op_gai, shared_dbapi):
+                    async with sf() as s:
+                        with patch.object(s, "execute", side_effect=conn_exc):
+                            with self.assertRaises(AppError) as ctx_conn:
+                                await place_order(s, u1, OrderPlaceRequest(confirmation_id=p1.confirmation_id), now=_OPEN_DAY_IST)
+                    self.assertEqual((ctx_conn.exception.status_code, ctx_conn.exception.code), (503, "DATABASE_UNAVAILABLE"))
+
+                for exc_obj in (
+                    ProgrammingError("bad", {}, Exception("bad")),
+                    IntegrityError("dup", {}, Exception("unique")),
+                    RuntimeError("unexpected defect"),
+                    asyncio.CancelledError(),
+                ):
+                    async with sf() as s:
+                        with patch.object(s, "execute", side_effect=exc_obj):
+                            with self.assertRaises(type(exc_obj)):
+                                await place_order(s, u1, OrderPlaceRequest(confirmation_id=p1.confirmation_id), now=_OPEN_DAY_IST)
+                print("F-07 error classification verified: 3 connectivity->503, 4 non-connectivity propagated")
+            finally:
+                await eng.dispose()
+
+        asyncio.run(_run())
+
+    def test_11_placement_rollback_all_six_injection_points(self) -> None:
+        """M4 Part B (F-05): Full atomic rollback after each of 6 SQL statements + cross-user preservation."""
+
+        async def _run() -> None:
+            eng = create_async_engine(self.test_url)
+            sf = async_sessionmaker(eng, class_=AsyncSession, expire_on_commit=False)
+            try:
+                uid = await self._create_user(sf, diet=DietEnum.NONVEG, budget_max=5000)
+                u_other = await self._create_user(sf, diet=DietEnum.VEG, budget_max=5000)
+                async with sf() as s:
+                    await add_to_cart(s, uid, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                    await add_to_cart(s, uid, CartItemAddRequest(dish_id="D9951", quantity=1), now=_OPEN_DAY_IST)
+                    await add_to_cart(s, u_other, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                async with sf() as s:
+                    prev = await preview_order(s, uid, now=_OPEN_DAY_IST)
+                    other_prev = await preview_order(s, u_other, now=_OPEN_DAY_IST)
+                async with sf() as s:
+                    await record_consent(
+                        s,
+                        uid,
+                        prev.confirmation_id,
+                        OrderConsentRequest(step=1, order_fingerprint=prev.order_fingerprint, total_amount=prev.total_amount),
+                        now=_OPEN_DAY_IST + timedelta(seconds=2),
+                    )
+
+                before = await self._snapshot_state(sf, uid)
+                before_cart: Cart = before["carts"][0]  # type: ignore[index]
+                before_conf: OrderConfirmation = before["confs"][0]  # type: ignore[index]
+                other_before = await self._snapshot_state(sf, u_other)
+                other_before_cart: Cart = other_before["carts"][0]  # type: ignore[index]
+                other_before_conf: OrderConfirmation = other_before["confs"][0]  # type: ignore[index]
+
+                injection_points = [
+                    ("order_insert", lambda sql: _first_sql_keyword(sql) == "INSERT" and "INTO orders" in sql),
+                    ("order_item_insert", lambda sql: _first_sql_keyword(sql) == "INSERT" and "INTO order_items" in sql),
+                    ("order_event_insert", lambda sql: _first_sql_keyword(sql) == "INSERT" and "INTO order_events" in sql),
+                    (
+                        "confirmation_claim_update",
+                        lambda sql: "WITH CLK AS MATERIALIZED" in sql.upper()
+                        and "UPDATE ORDER_CONFIRMATIONS" in sql.upper(),
+                    ),
+                    ("cart_item_delete", lambda sql: _first_sql_keyword(sql) == "DELETE" and "FROM cart_items" in sql),
+                    ("cart_reset_update", lambda sql: _first_sql_keyword(sql) == "UPDATE" and "carts" in sql),
+                ]
+
+                for label, pred in injection_points:
+                    fired = False
+
+                    def _on_after_cursor(_conn, _cursor, statement, _params, _ctx, _execmany) -> None:
+                        nonlocal fired
+                        if not fired and pred(statement):
+                            fired = True
+                            raise _InjectedPreviewError(f"boom after {label}")
+
+                    event.listen(eng.sync_engine, "after_cursor_execute", _on_after_cursor)
+                    try:
+                        async with sf() as s:
+                            with self.assertRaises(Exception, msg=label) as ctx_inj:
+                                await place_order(
+                                    s,
+                                    uid,
+                                    OrderPlaceRequest(confirmation_id=prev.confirmation_id),
+                                    now=_OPEN_DAY_IST + timedelta(seconds=5),
+                                )
+                        self.assertTrue(fired, f"Fault trigger did not fire for {label}")
+                        self.assertIn(f"boom after {label}", str(ctx_inj.exception))
+                    finally:
+                        event.remove(eng.sync_engine, "after_cursor_execute", _on_after_cursor)
+
+                    after = await self._snapshot_state(sf, uid)
+                    after_cart: Cart = after["carts"][0]  # type: ignore[index]
+                    after_conf: OrderConfirmation = after["confs"][0]  # type: ignore[index]
+                    self.assertEqual(after["orders"], [], label)
+                    self.assertEqual(after["items"], before["items"], label)
+                    self.assertEqual(after_cart.restaurant_id, before_cart.restaurant_id, label)
+                    self.assertEqual(int(after_cart.version), int(before_cart.version), label)
+                    self.assertEqual(after_cart.updated_at, before_cart.updated_at, label)
+                    self.assertEqual(after_conf.confirmation_id, before_conf.confirmation_id, label)
+                    self.assertEqual(after_conf.status, ConfirmationStatusEnum.PENDING, label)
+                    self.assertEqual(after_conf.consent_channel, before_conf.consent_channel, label)
+                    self.assertEqual(after_conf.expires_at, before_conf.expires_at, label)
+                    self.assertIsNone(after_conf.order_id, label)
+                    self.assertIsNone(after_conf.consumed_at, label)
+                    self.assertEqual(after_conf.first_consented_at, before_conf.first_consented_at, label)
+                    self.assertIsNone(after_conf.second_consented_at, label)
+                    other_after = await self._snapshot_state(sf, u_other)
+                    self.assertEqual(other_after["items"], other_before["items"], label)
+                    self.assertEqual(other_after["carts"][0].version, other_before_cart.version, label)  # type: ignore[index]
+                    self.assertEqual(other_after["carts"][0].updated_at, other_before_cart.updated_at, label)  # type: ignore[index]
+                    self.assertEqual(other_after["confs"][0].confirmation_id, other_prev.confirmation_id, label)  # type: ignore[index]
+                    self.assertEqual(other_after["confs"][0].status, other_before_conf.status, label)  # type: ignore[index]
+                    async with sf() as check_s:
+                        self.assertEqual((await check_s.execute(select(func.count(Order.id)))).scalar_one(), 0, label)
+                        self.assertEqual((await check_s.execute(select(func.count(OrderItem.id)))).scalar_one(), 0, label)
+                        self.assertEqual((await check_s.execute(select(func.count(OrderEvent.id)))).scalar_one(), 0, label)
+                    print(f"M4B rollback point={label} verified_clean=True cross_user_preserved=True")
+
+                # High-value double-consent rollback preserves BOTH consent timestamps and channel
+                try:
+                    async with eng.begin() as conn:
+                        await _verify_connected_test_db(conn)
+                        await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=2001))
+                    u_hi = await self._create_user(sf, diet=DietEnum.NONVEG, budget_max=5000)
+                    async with sf() as s:
+                        await add_to_cart(s, u_hi, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                    async with sf() as s:
+                        p_hi = await preview_order(s, u_hi, now=_OPEN_DAY_IST)
+                    async with sf() as s:
+                        await record_consent(s, u_hi, p_hi.confirmation_id, OrderConsentRequest(step=1, order_fingerprint=p_hi.order_fingerprint, total_amount=2001), now=_OPEN_DAY_IST)
+                    async with sf() as s:
+                        await record_consent(s, u_hi, p_hi.confirmation_id, OrderConsentRequest(step=2, order_fingerprint=p_hi.order_fingerprint, total_amount=2001), now=_OPEN_DAY_IST)
+                    hi_before_conf: OrderConfirmation = (await self._snapshot_state(sf, u_hi))["confs"][0]  # type: ignore[index]
+                    fired_hi = False
+
+                    def _on_hi_claim(_conn, _cursor, statement, _params, _ctx, _execmany) -> None:
+                        nonlocal fired_hi
+                        if not fired_hi and "WITH CLK AS MATERIALIZED" in statement.upper() and "UPDATE ORDER_CONFIRMATIONS" in statement.upper():
+                            fired_hi = True
+                            raise _InjectedPreviewError("boom hi claim")
+
+                    event.listen(eng.sync_engine, "after_cursor_execute", _on_hi_claim)
+                    try:
+                        async with sf() as s:
+                            with self.assertRaises(Exception) as ctx_hi:
+                                await place_order(s, u_hi, OrderPlaceRequest(confirmation_id=p_hi.confirmation_id), now=_OPEN_DAY_IST)
+                        self.assertTrue(fired_hi)
+                        self.assertIn("boom hi claim", str(ctx_hi.exception))
+                    finally:
+                        event.remove(eng.sync_engine, "after_cursor_execute", _on_hi_claim)
+                    hi_after_conf: OrderConfirmation = (await self._snapshot_state(sf, u_hi))["confs"][0]  # type: ignore[index]
+                    self.assertEqual(hi_after_conf.status, ConfirmationStatusEnum.PENDING)
+                    self.assertEqual(hi_after_conf.consent_channel, "rest_consent")
+                    self.assertEqual(hi_after_conf.first_consented_at, hi_before_conf.first_consented_at)
+                    self.assertEqual(hi_after_conf.second_consented_at, hi_before_conf.second_consented_at)
+                    self.assertEqual(hi_after_conf.expires_at, hi_before_conf.expires_at)
+                    print("M4B rollback point=high_value_double_consent_claim verified_clean=True")
+                finally:
+                    async with eng.begin() as conn:
+                        await _verify_connected_test_db(conn)
+                        await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=150))
+            finally:
+                await eng.dispose()
+
+        asyncio.run(_run())
+
+    def test_12_consent_and_placement_concurrency_with_pid_locks(self) -> None:
+        """M4 Part B: Concurrent placement, consent races, lock PID evidence, and expiry-under-lock."""
+
+        async def _run() -> None:
+            observer_eng = create_async_engine(self.test_url, pool_size=2, max_overflow=2)
+            setup_eng = create_async_engine(self.test_url, pool_size=4, max_overflow=4)
+            holder_eng = create_async_engine(self.test_url, pool_size=1, max_overflow=0)
+            waiter_eng = create_async_engine(self.test_url, pool_size=1, max_overflow=0)
+            holder_pids: list[int] = []
+            waiter_pids: list[int] = []
+            _attach_pid_listener(holder_eng, holder_pids)
+            _attach_pid_listener(waiter_eng, waiter_pids)
+            sf = async_sessionmaker(setup_eng, class_=AsyncSession, expire_on_commit=False)
+            holder_sf = async_sessionmaker(holder_eng, class_=AsyncSession, expire_on_commit=False)
+            waiter_sf = async_sessionmaker(waiter_eng, class_=AsyncSession, expire_on_commit=False)
+            try:
+                # 1. Two simultaneous place_order calls -> 1 succeeds, 1 CONFIRMATION_REPLAYED, 1 Order
+                u1 = await self._create_user(sf, budget_max=5000)
+                async with sf() as s:
+                    await add_to_cart(s, u1, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                async with sf() as s:
+                    p1 = await preview_order(s, u1, now=_OPEN_DAY_IST)
+                async with sf() as s:
+                    await record_consent(
+                        s, u1, p1.confirmation_id,
+                        OrderConsentRequest(step=1, order_fingerprint=p1.order_fingerprint, total_amount=p1.total_amount),
+                        now=_OPEN_DAY_IST + timedelta(seconds=2),
+                    )
+                b1 = asyncio.Barrier(2)
+
+                async def _race_place() -> OrderPlaceResponse | AppError:
+                    async with sf() as s:
+                        await b1.wait()
+                        try:
+                            return await place_order(s, u1, OrderPlaceRequest(confirmation_id=p1.confirmation_id), now=_OPEN_DAY_IST + timedelta(seconds=5))
+                        except AppError as exc:
+                            return exc
+
+                r1a, r1b = await asyncio.wait_for(asyncio.gather(_race_place(), _race_place()), timeout=10.0)
+                oks1 = [r for r in (r1a, r1b) if isinstance(r, OrderPlaceResponse)]
+                errs1 = [r for r in (r1a, r1b) if isinstance(r, AppError)]
+                self.assertEqual((len(oks1), len(errs1)), (1, 1))
+                self.assertEqual((errs1[0].status_code, errs1[0].code), (409, "CONFIRMATION_REPLAYED"))
+                snap1 = await self._snapshot_state(sf, u1)
+                self.assertEqual(len(snap1["orders"]), 1)  # type: ignore[arg-type]
+                self.assertEqual(snap1["confs"][0].status, ConfirmationStatusEnum.CONSUMED)  # type: ignore[index]
+                async with sf() as check_s:
+                    ev_ct = (await check_s.execute(select(func.count(OrderEvent.id)).where(OrderEvent.order_id == oks1[0].order.id))).scalar_one()
+                self.assertEqual(ev_ct, 1)
+                print(f"M4B concurrent place: winner_order={oks1[0].order.id} loser_code={errs1[0].code} events=1")
+
+                # 2. Two simultaneous step-1 and two simultaneous step-2 consents on > 2000 order
+                try:
+                    async with eng_upd_conn(setup_eng) as conn:
+                        await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=2001))
+                    u2 = await self._create_user(sf, budget_max=5000)
+                    async with sf() as s:
+                        await add_to_cart(s, u2, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                    async with sf() as s:
+                        p2 = await preview_order(s, u2, now=_OPEN_DAY_IST)
+
+                    b2a = asyncio.Barrier(2)
+
+                    async def _race_c(step: int, b: asyncio.Barrier) -> OrderConsentResponse | AppError:
+                        async with sf() as s:
+                            await b.wait()
+                            try:
+                                return await record_consent(
+                                    s, u2, p2.confirmation_id,
+                                    OrderConsentRequest(step=step, order_fingerprint=p2.order_fingerprint, total_amount=2001),
+                                    now=_OPEN_DAY_IST + timedelta(seconds=2 + step),
+                                )
+                            except AppError as exc:
+                                return exc
+
+                    c1a, c1b = await asyncio.wait_for(asyncio.gather(_race_c(1, b2a), _race_c(1, b2a)), timeout=10.0)
+                    self.assertEqual(sum(1 for r in (c1a, c1b) if isinstance(r, OrderConsentResponse)), 1)
+                    self.assertEqual([r.code for r in (c1a, c1b) if isinstance(r, AppError)], ["CONSENT_ALREADY_RECORDED"])
+                    snap2_mid = await self._snapshot_state(sf, u2)
+                    self.assertIsNone(snap2_mid["confs"][0].second_consented_at)  # type: ignore[index]
+
+                    b2b = asyncio.Barrier(2)
+                    c2a, c2b = await asyncio.wait_for(asyncio.gather(_race_c(2, b2b), _race_c(2, b2b)), timeout=10.0)
+                    self.assertEqual(sum(1 for r in (c2a, c2b) if isinstance(r, OrderConsentResponse)), 1)
+                    self.assertEqual([r.code for r in (c2a, c2b) if isinstance(r, AppError)], ["CONSENT_ALREADY_RECORDED"])
+                finally:
+                    async with eng_upd_conn(setup_eng) as conn:
+                        await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=150))
+
+                # 3. Placement vs Cart Mutation with participant-specific PID lock evidence
+                u3 = await self._create_user(sf, budget_max=5000)
+                async with sf() as s:
+                    await add_to_cart(s, u3, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                async with sf() as s:
+                    p3 = await preview_order(s, u3, now=_OPEN_DAY_IST)
+                async with sf() as s:
+                    await record_consent(
+                        s, u3, p3.confirmation_id,
+                        OrderConsentRequest(step=1, order_fingerprint=p3.order_fingerprint, total_amount=p3.total_amount),
+                        now=_OPEN_DAY_IST + timedelta(seconds=2),
+                    )
+                holder_pids.clear()
+                waiter_pids.clear()
+                p3_locked = asyncio.Event()
+                p3_release = asyncio.Event()
+                holder_sql_3: list[int] = []
+
+                async def _pause_rec(raw_s: AsyncSession, sig: asyncio.Event, gate: asyncio.Event, out: list[int]) -> None:
+                    out.append(int((await raw_s.execute(text("SELECT pg_backend_pid()"))).scalar_one()))
+                    await _hold_event(sig, gate)
+
+                async def _paused_place():
+                    async with holder_sf() as raw_s:
+                        wrapped = _PauseAfterStatementSession(
+                            raw_s,
+                            trigger=lambda stmt: "FROM user_profiles" in str(stmt) and "FOR UPDATE" in str(stmt).upper(),
+                            on_hit=lambda: _pause_rec(raw_s, p3_locked, p3_release, holder_sql_3),
+                        )
+                        return await place_order(wrapped, u3, OrderPlaceRequest(confirmation_id=p3.confirmation_id), now=_OPEN_DAY_IST + timedelta(seconds=5))  # type: ignore[arg-type]
+
+                async def _cart_after_place():
+                    await asyncio.wait_for(p3_locked.wait(), timeout=5.0)
+                    async with waiter_sf() as s:
+                        return await add_to_cart(s, u3, CartItemAddRequest(dish_id="D9951", quantity=1), now=_OPEN_DAY_IST + timedelta(seconds=6))
+
+                t_pl = asyncio.create_task(_paused_place())
+                t_ca = asyncio.create_task(_cart_after_place())
+                try:
+                    await asyncio.wait_for(p3_locked.wait(), timeout=5.0)
+                    lock_pc = await _wait_for_specific_blocking_pair(
+                        observer_eng, waiter_pids=waiter_pids, holder_pids=holder_pids, timeout_seconds=5.0
+                    )
+                    self.assertEqual(holder_sql_3[0], lock_pc["holder_pid"])
+                    print(f"M4B place-vs-cart exact lock: {lock_pc}")
+                    p3_release.set()
+                    placed3 = await asyncio.wait_for(t_pl, timeout=5.0)
+                    cart3 = await asyncio.wait_for(t_ca, timeout=5.0)
+                finally:
+                    await _cleanup_tasks(t_pl, t_ca, gates=(p3_release,))
+                self.assertEqual(placed3.order.total_amount, 150)
+                self.assertEqual(cart3.version, 3)
+
+                # 4. Placement vs Profile Update with participant-specific PID lock evidence
+                u4 = await self._create_user(sf, diet=DietEnum.NONVEG, budget_max=5000)
+                async with sf() as s:
+                    await add_to_cart(s, u4, CartItemAddRequest(dish_id="D0002", quantity=1), now=_OPEN_DAY_IST)
+                async with sf() as s:
+                    p4 = await preview_order(s, u4, now=_OPEN_DAY_IST)
+                async with sf() as s:
+                    await record_consent(
+                        s, u4, p4.confirmation_id,
+                        OrderConsentRequest(step=1, order_fingerprint=p4.order_fingerprint, total_amount=p4.total_amount),
+                        now=_OPEN_DAY_IST + timedelta(seconds=2),
+                    )
+                holder_pids.clear()
+                waiter_pids.clear()
+                p4_locked = asyncio.Event()
+                p4_release = asyncio.Event()
+                holder_sql_4: list[int] = []
+
+                async def _prof_hold():
+                    async with holder_sf() as raw_s:
+                        wrapped = _PauseAfterStatementSession(
+                            raw_s,
+                            trigger=lambda stmt: "FROM user_profiles" in str(stmt) and "FOR UPDATE" in str(stmt).upper(),
+                            on_hit=lambda: _pause_rec(raw_s, p4_locked, p4_release, holder_sql_4),
+                        )
+                        return await update_user_profile(wrapped, u4, ProfileUpdateRequest(diet=DietEnum.VEG))  # type: ignore[arg-type]
+
+                async def _place_wait():
+                    await asyncio.wait_for(p4_locked.wait(), timeout=5.0)
+                    async with waiter_sf() as s:
+                        return await place_order(s, u4, OrderPlaceRequest(confirmation_id=p4.confirmation_id), now=_OPEN_DAY_IST + timedelta(seconds=5))
+
+                t_pf = asyncio.create_task(_prof_hold())
+                t_pw = asyncio.create_task(_place_wait())
+                try:
+                    await asyncio.wait_for(p4_locked.wait(), timeout=5.0)
+                    lock_pp = await _wait_for_specific_blocking_pair(
+                        observer_eng, waiter_pids=waiter_pids, holder_pids=holder_pids, timeout_seconds=5.0
+                    )
+                    self.assertEqual(holder_sql_4[0], lock_pp["holder_pid"])
+                    print(f"M4B place-vs-profile exact lock: {lock_pp}")
+                    p4_release.set()
+                    await asyncio.wait_for(t_pf, timeout=5.0)
+                    with self.assertRaises(AppError) as ctx_pp:
+                        await asyncio.wait_for(t_pw, timeout=5.0)
+                finally:
+                    await _cleanup_tasks(t_pf, t_pw, gates=(p4_release,))
+                self.assertEqual((ctx_pp.exception.status_code, ctx_pp.exception.code), (409, "CONFIRMATION_STALE"))
+
+                # 5. Concurrent step 1 vs step 2 on high-value (2001) order
+                try:
+                    async with eng_upd_conn(setup_eng) as conn:
+                        await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=2001))
+                    u_s12 = await self._create_user(sf, budget_max=5000)
+                    async with sf() as s:
+                        await add_to_cart(s, u_s12, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                    async with sf() as s:
+                        p_s12 = await preview_order(s, u_s12, now=_OPEN_DAY_IST)
+                    b_s12 = asyncio.Barrier(2)
+
+                    async def _race_s12(step: int) -> OrderConsentResponse | AppError:
+                        async with sf() as s:
+                            await b_s12.wait()
+                            try:
+                                return await record_consent(
+                                    s, u_s12, p_s12.confirmation_id,
+                                    OrderConsentRequest(step=step, order_fingerprint=p_s12.order_fingerprint, total_amount=2001),
+                                    now=_OPEN_DAY_IST,
+                                )
+                            except AppError as exc:
+                                return exc
+
+                    rs1, rs2 = await asyncio.wait_for(asyncio.gather(_race_s12(1), _race_s12(2)), timeout=10.0)
+                    self.assertIsInstance(rs1, OrderConsentResponse)
+                    self.assertTrue(
+                        isinstance(rs2, OrderConsentResponse)
+                        or (isinstance(rs2, AppError) and rs2.status_code == 422 and rs2.code == "VALIDATION")
+                    )
+                    s12_conf: OrderConfirmation = (await self._snapshot_state(sf, u_s12))["confs"][0]  # type: ignore[index]
+                    self.assertIsNotNone(s12_conf.first_consented_at)
+                    self.assertEqual(s12_conf.consent_channel, "rest_consent")
+                    if isinstance(rs2, OrderConsentResponse):
+                        self.assertIsNotNone(s12_conf.second_consented_at)
+                        self.assertGreaterEqual(s12_conf.second_consented_at, s12_conf.first_consented_at)  # type: ignore[operator]
+                    else:
+                        self.assertIsNone(s12_conf.second_consented_at)
+                    print(f"F-03 step1-vs-step2 outcome: step1=OK step2={'OK' if isinstance(rs2, OrderConsentResponse) else rs2.code}")
+                finally:
+                    async with eng_upd_conn(setup_eng) as conn:
+                        await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=150))
+
+                # 6. Consent vs Placement race (Barrier)
+                u5 = await self._create_user(sf, budget_max=5000)
+                async with sf() as s:
+                    await add_to_cart(s, u5, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                async with sf() as s:
+                    p5 = await preview_order(s, u5, now=_OPEN_DAY_IST)
+                b5 = asyncio.Barrier(2)
+
+                async def _do_c():
+                    async with sf() as s:
+                        await b5.wait()
+                        return await record_consent(
+                            s, u5, p5.confirmation_id,
+                            OrderConsentRequest(step=1, order_fingerprint=p5.order_fingerprint, total_amount=p5.total_amount),
+                            now=_OPEN_DAY_IST,
+                        )
+
+                async def _do_p():
+                    async with sf() as s:
+                        await b5.wait()
+                        try:
+                            return await place_order(s, u5, OrderPlaceRequest(confirmation_id=p5.confirmation_id), now=_OPEN_DAY_IST)
+                        except AppError as exc:
+                            return exc
+
+                rc5, rp5 = await asyncio.wait_for(asyncio.gather(_do_c(), _do_p()), timeout=10.0)
+                self.assertIsInstance(rc5, OrderConsentResponse)
+                self.assertTrue(isinstance(rp5, OrderPlaceResponse) or (isinstance(rp5, AppError) and rp5.code == "CONSENT_REQUIRED"))
+
+                # 7. Concurrent Placement vs New Preview (participant-specific PID lock evidence, both schedules)
+                async def _run_place_vs_preview(preview_first: bool) -> None:
+                    u_pp = await self._create_user(sf, budget_max=5000)
+                    async with sf() as s:
+                        await add_to_cart(s, u_pp, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                    async with sf() as s:
+                        p_orig = await preview_order(s, u_pp, now=_OPEN_DAY_IST)
+                    async with sf() as s:
+                        await record_consent(
+                            s, u_pp, p_orig.confirmation_id,
+                            OrderConsentRequest(step=1, order_fingerprint=p_orig.order_fingerprint, total_amount=p_orig.total_amount),
+                            now=_OPEN_DAY_IST,
+                        )
+                    holder_pids.clear()
+                    waiter_pids.clear()
+                    locked_ev = asyncio.Event()
+                    rel_ev = asyncio.Event()
+                    h_sql: list[int] = []
+
+                    async def _holder_task():
+                        async with holder_sf() as raw_s:
+                            wrapped = _PauseAfterStatementSession(
+                                raw_s,
+                                trigger=lambda stmt: "FROM user_profiles" in str(stmt) and "FOR UPDATE" in str(stmt).upper(),
+                                on_hit=lambda: _pause_rec(raw_s, locked_ev, rel_ev, h_sql),
+                            )
+                            if preview_first:
+                                return await preview_order(wrapped, u_pp, now=_OPEN_DAY_IST)  # type: ignore[arg-type]
+                            return await place_order(wrapped, u_pp, OrderPlaceRequest(confirmation_id=p_orig.confirmation_id), now=_OPEN_DAY_IST)  # type: ignore[arg-type]
+
+                    async def _waiter_task():
+                        await asyncio.wait_for(locked_ev.wait(), timeout=5.0)
+                        async with waiter_sf() as s:
+                            try:
+                                if preview_first:
+                                    return await place_order(s, u_pp, OrderPlaceRequest(confirmation_id=p_orig.confirmation_id), now=_OPEN_DAY_IST)
+                                return await preview_order(s, u_pp, now=_OPEN_DAY_IST)
+                            except AppError as exc:
+                                return exc
+
+                    th = asyncio.create_task(_holder_task())
+                    tw = asyncio.create_task(_waiter_task())
+                    try:
+                        await asyncio.wait_for(locked_ev.wait(), timeout=5.0)
+                        lk = await _wait_for_specific_blocking_pair(
+                            observer_eng, waiter_pids=waiter_pids, holder_pids=holder_pids, timeout_seconds=5.0
+                        )
+                        self.assertEqual(h_sql[0], lk["holder_pid"])
+                        print(f"F-03 place-vs-preview (preview_first={preview_first}) lock: {lk}")
+                        rel_ev.set()
+                        res_h = await asyncio.wait_for(th, timeout=5.0)
+                        res_w = await asyncio.wait_for(tw, timeout=5.0)
+                    finally:
+                        await _cleanup_tasks(th, tw, gates=(rel_ev,))
+
+                    snap_pp = await self._snapshot_state(sf, u_pp)
+                    if preview_first:
+                        self.assertIsInstance(res_h, OrderPreviewResponse)
+                        self.assertIsInstance(res_w, AppError)
+                        self.assertEqual((res_w.status_code, res_w.code), (409, "CONFIRMATION_EXPIRED"))  # type: ignore[union-attr]
+                        self.assertEqual(snap_pp["orders"], [])
+                    else:
+                        self.assertIsInstance(res_h, OrderPlaceResponse)
+                        self.assertIsInstance(res_w, AppError)
+                        self.assertEqual((res_w.status_code, res_w.code), (422, "EMPTY_CART"))  # type: ignore[union-attr]
+                        self.assertEqual(len(snap_pp["orders"]), 1)  # type: ignore[arg-type]
+
+                await _run_place_vs_preview(preview_first=True)
+                await _run_place_vs_preview(preview_first=False)
+
+                # 8. Expiry while waiting on held profile, cart, and confirmation locks (participant PID evidence)
+                for lock_label, lock_sql in (
+                    ("profile_lock", "SELECT user_id FROM user_profiles WHERE user_id = :id FOR UPDATE"),
+                    ("cart_lock", "SELECT id FROM carts WHERE user_id = :id AND status = 'ACTIVE' FOR UPDATE"),
+                    ("confirmation_lock", "SELECT confirmation_id FROM order_confirmations WHERE confirmation_id = :id FOR UPDATE"),
+                ):
+                    u_lk = await self._create_user(sf, budget_max=5000)
+                    async with sf() as s:
+                        await add_to_cart(s, u_lk, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                    async with sf() as s:
+                        p_lk = await preview_order(s, u_lk, now=_OPEN_DAY_IST)
+                    async with sf() as s:
+                        await record_consent(
+                            s, u_lk, p_lk.confirmation_id,
+                            OrderConsentRequest(step=1, order_fingerprint=p_lk.order_fingerprint, total_amount=p_lk.total_amount),
+                            now=_OPEN_DAY_IST,
+                        )
+                    # Set expiry slightly in the future so it is valid while holder holds lock, then wait for DB clock to pass it
+                    async with eng_upd_conn(setup_eng) as conn:
+                        await conn.execute(
+                            update(OrderConfirmation)
+                            .where(OrderConfirmation.confirmation_id == p_lk.confirmation_id)
+                            .values(expires_at=text("clock_timestamp() + INTERVAL '80 milliseconds'"))
+                        )
+                    holder_pids.clear()
+                    waiter_pids.clear()
+                    held_ev = asyncio.Event()
+                    rel_lk_ev = asyncio.Event()
+                    target_id = p_lk.confirmation_id if lock_label == "confirmation_lock" else u_lk
+
+                    async def _hold_row_lock():
+                        async with holder_sf() as raw_s:
+                            async with raw_s.begin():
+                                await raw_s.execute(text(lock_sql), {"id": target_id})
+                                held_ev.set()
+                                # Keep holding until PostgreSQL clock_timestamp() crosses expires_at
+                                async with asyncio.timeout(5.0):
+                                    while True:
+                                        crossed = (
+                                            await raw_s.execute(
+                                                text(
+                                                    "SELECT clock_timestamp() >= expires_at "
+                                                    "FROM order_confirmations WHERE confirmation_id = :cid"
+                                                ),
+                                                {"cid": p_lk.confirmation_id},
+                                            )
+                                        ).scalar_one()
+                                        if crossed:
+                                            break
+                                        await asyncio.sleep(0.01)
+                                await asyncio.wait_for(rel_lk_ev.wait(), timeout=5.0)
+
+                    async def _wait_place_expire():
+                        await asyncio.wait_for(held_ev.wait(), timeout=5.0)
+                        async with waiter_sf() as s:
+                            return await place_order(s, u_lk, OrderPlaceRequest(confirmation_id=p_lk.confirmation_id), now=_OPEN_DAY_IST)
+
+                    t_hd = asyncio.create_task(_hold_row_lock())
+                    t_wt = asyncio.create_task(_wait_place_expire())
+                    try:
+                        await asyncio.wait_for(held_ev.wait(), timeout=5.0)
+                        lk_exp = await _wait_for_specific_blocking_pair(
+                            observer_eng, waiter_pids=waiter_pids, holder_pids=holder_pids, timeout_seconds=5.0
+                        )
+                        print(f"F-03 expiry-under-{lock_label} exact lock: {lk_exp}")
+                        rel_lk_ev.set()
+                        await asyncio.wait_for(t_hd, timeout=5.0)
+                        with self.assertRaises(AppError, msg=lock_label) as ctx_exp_lk:
+                            await asyncio.wait_for(t_wt, timeout=5.0)
+                    finally:
+                        await _cleanup_tasks(t_hd, t_wt, gates=(rel_lk_ev,))
+                    self.assertEqual((ctx_exp_lk.exception.status_code, ctx_exp_lk.exception.code), (409, "CONFIRMATION_EXPIRED"), lock_label)
+                    self.assertEqual((await self._snapshot_state(sf, u_lk))["orders"], [], lock_label)
+            finally:
+                await asyncio.gather(
+                    waiter_eng.dispose(),
+                    holder_eng.dispose(),
+                    setup_eng.dispose(),
+                    observer_eng.dispose(),
+                    return_exceptions=True,
+                )
+
+        asyncio.run(_run())
+
+    def test_13_f01_write_time_expiry_placement_and_consents(self) -> None:
+        """F-01: Verify PostgreSQL clock_timestamp() CTE rejects expired placement, step-1, and step-2 writes."""
+
+        async def _run() -> None:
+            eng = create_async_engine(self.test_url, pool_size=3, max_overflow=2)
+            obs_eng = create_async_engine(self.test_url, pool_size=1, max_overflow=0)
+            sf = async_sessionmaker(eng, class_=AsyncSession, expire_on_commit=False)
+            captured_cte_sql: list[str] = []
+
+            def _capture_cte(_conn, _cursor, statement, _params, _ctx, _execmany) -> None:
+                if "WITH CLK AS MATERIALIZED" in statement.upper():
+                    captured_cte_sql.append(" ".join(statement.split()))
+
+            async def _wait_until_db_expired(cid: UUID) -> None:
+                async with asyncio.timeout(5.0):
+                    while True:
+                        async with obs_eng.connect() as c:
+                            crossed = (
+                                await c.execute(
+                                    text(
+                                        "SELECT clock_timestamp() >= expires_at "
+                                        "FROM order_confirmations WHERE confirmation_id = :cid"
+                                    ),
+                                    {"cid": cid},
+                                )
+                            ).scalar_one()
+                        if crossed:
+                            return
+                        await asyncio.sleep(0.01)
+
+            event.listen(eng.sync_engine, "before_cursor_execute", _capture_cte)
+            try:
+                u_other = await self._create_user(sf, budget_max=5000)
+                async with sf() as s:
+                    await add_to_cart(s, u_other, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                async with sf() as s:
+                    other_prev = await preview_order(s, u_other, now=_OPEN_DAY_IST)
+                other_before = await self._snapshot_state(sf, u_other)
+
+                # Test A: Placement expires AFTER validation & Order/OrderItem/OrderEvent INSERT, before claim UPDATE
+                u_a = await self._create_user(sf, budget_max=5000)
+                async with sf() as s:
+                    await add_to_cart(s, u_a, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                async with sf() as s:
+                    p_a = await preview_order(s, u_a, now=_OPEN_DAY_IST)
+                async with sf() as s:
+                    await record_consent(
+                        s, u_a, p_a.confirmation_id,
+                        OrderConsentRequest(step=1, order_fingerprint=p_a.order_fingerprint, total_amount=p_a.total_amount),
+                        now=_OPEN_DAY_IST,
+                    )
+                before_a = await self._snapshot_state(sf, u_a)
+                async with eng_upd_conn(eng) as conn:
+                    await conn.execute(
+                        update(OrderConfirmation)
+                        .where(OrderConfirmation.confirmation_id == p_a.confirmation_id)
+                        .values(expires_at=text("clock_timestamp() + INTERVAL '100 milliseconds'"))
+                    )
+                exp_a = (await self._snapshot_state(sf, u_a))["confs"][0].expires_at  # type: ignore[index]
+
+                class _PauseBeforeGuardedClaim:
+                    def __init__(self, inner: AsyncSession) -> None:
+                        self._inner = inner
+                        self.paused = False
+
+                    def __getattr__(self, name: str):
+                        return getattr(self._inner, name)
+
+                    async def execute(self, statement, *args, **kwargs):
+                        if not self.paused and "WITH CLK AS MATERIALIZED" in str(statement).upper():
+                            self.paused = True
+                            # Verify Order/OrderItem/OrderEvent genuinely flushed inside the tx before claim
+                            cnt_o = (await self._inner.execute(select(func.count(Order.id)).where(Order.confirmation_id == p_a.confirmation_id))).scalar_one()
+                            cnt_i = (await self._inner.execute(select(func.count(OrderItem.id)))).scalar_one()
+                            cnt_e = (await self._inner.execute(select(func.count(OrderEvent.id)))).scalar_one()
+                            if (cnt_o, cnt_i, cnt_e) != (1, 1, 1):
+                                raise AssertionError(f"Expected in-tx (1,1,1) before claim, got {(cnt_o, cnt_i, cnt_e)}")
+                            await _wait_until_db_expired(p_a.confirmation_id)
+                        return await self._inner.execute(statement, *args, **kwargs)
+
+                captured_cte_sql.clear()
+                async with sf() as raw_s:
+                    proxy_a = _PauseBeforeGuardedClaim(raw_s)
+                    with self.assertRaises(AppError) as ctx_a:
+                        await place_order(proxy_a, u_a, OrderPlaceRequest(confirmation_id=p_a.confirmation_id), now=_OPEN_DAY_IST)  # type: ignore[arg-type]
+                self.assertTrue(proxy_a.paused)
+                self.assertEqual((ctx_a.exception.status_code, ctx_a.exception.code), (409, "CONFIRMATION_EXPIRED"))
+                after_a = await self._snapshot_state(sf, u_a)
+                self.assertEqual(after_a["orders"], [])
+                self.assertEqual(after_a["items"], before_a["items"])
+                self.assertEqual(after_a["carts"][0].version, before_a["carts"][0].version)  # type: ignore[index]
+                self.assertEqual(after_a["carts"][0].updated_at, before_a["carts"][0].updated_at)  # type: ignore[index]
+                self.assertEqual(after_a["carts"][0].restaurant_id, before_a["carts"][0].restaurant_id)  # type: ignore[index]
+                conf_a: OrderConfirmation = after_a["confs"][0]  # type: ignore[index]
+                self.assertEqual(conf_a.status, ConfirmationStatusEnum.PENDING)
+                self.assertEqual(conf_a.first_consented_at, before_a["confs"][0].first_consented_at)  # type: ignore[index]
+                self.assertEqual(conf_a.consent_channel, "rest_consent")
+                self.assertEqual(conf_a.expires_at, exp_a)
+                self.assertIsNone(conf_a.consumed_at)
+                self.assertIsNone(conf_a.order_id)
+                print(f"F-01 Test A placement expiry rolled back; SQL={captured_cte_sql[-1]}")
+
+                # Test B: First consent expires AFTER validation, before guarded step-1 UPDATE
+                u_b = await self._create_user(sf, budget_max=5000)
+                async with sf() as s:
+                    await add_to_cart(s, u_b, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                async with sf() as s:
+                    p_b = await preview_order(s, u_b, now=_OPEN_DAY_IST)
+                async with eng_upd_conn(eng) as conn:
+                    await conn.execute(
+                        update(OrderConfirmation)
+                        .where(OrderConfirmation.confirmation_id == p_b.confirmation_id)
+                        .values(expires_at=text("clock_timestamp() + INTERVAL '100 milliseconds'"))
+                    )
+                exp_b = (await self._snapshot_state(sf, u_b))["confs"][0].expires_at  # type: ignore[index]
+
+                class _PauseBeforeGuardedConsent:
+                    def __init__(self, inner: AsyncSession, cid: UUID) -> None:
+                        self._inner = inner
+                        self._cid = cid
+                        self.paused = False
+
+                    def __getattr__(self, name: str):
+                        return getattr(self._inner, name)
+
+                    async def execute(self, statement, *args, **kwargs):
+                        if not self.paused and "WITH CLK AS MATERIALIZED" in str(statement).upper():
+                            self.paused = True
+                            await _wait_until_db_expired(self._cid)
+                        return await self._inner.execute(statement, *args, **kwargs)
+
+                captured_cte_sql.clear()
+                async with sf() as raw_s:
+                    proxy_b = _PauseBeforeGuardedConsent(raw_s, p_b.confirmation_id)
+                    with self.assertRaises(AppError) as ctx_b:
+                        await record_consent(
+                            proxy_b, u_b, p_b.confirmation_id,  # type: ignore[arg-type]
+                            OrderConsentRequest(step=1, order_fingerprint=p_b.order_fingerprint, total_amount=p_b.total_amount),
+                            now=_OPEN_DAY_IST,
+                        )
+                self.assertTrue(proxy_b.paused)
+                self.assertEqual((ctx_b.exception.status_code, ctx_b.exception.code), (409, "CONFIRMATION_EXPIRED"))
+                after_b = await self._snapshot_state(sf, u_b)
+                conf_b: OrderConfirmation = after_b["confs"][0]  # type: ignore[index]
+                self.assertIsNone(conf_b.first_consented_at)
+                self.assertIsNone(conf_b.consent_channel)
+                self.assertEqual(conf_b.expires_at, exp_b)
+                self.assertEqual(after_b["orders"], [])
+                print(f"F-01 Test B step-1 expiry rejected; SQL={captured_cte_sql[-1]}")
+
+                # Test C: Second consent on high-value (2001) expires AFTER validation, before guarded step-2 UPDATE
+                try:
+                    async with eng_upd_conn(eng) as conn:
+                        await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=2001))
+                    u_c = await self._create_user(sf, budget_max=5000)
+                    async with sf() as s:
+                        await add_to_cart(s, u_c, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                    async with sf() as s:
+                        p_c = await preview_order(s, u_c, now=_OPEN_DAY_IST)
+                    async with sf() as s:
+                        await record_consent(
+                            s, u_c, p_c.confirmation_id,
+                            OrderConsentRequest(step=1, order_fingerprint=p_c.order_fingerprint, total_amount=2001),
+                            now=_OPEN_DAY_IST,
+                        )
+                    first_c = (await self._snapshot_state(sf, u_c))["confs"][0].first_consented_at  # type: ignore[index]
+                    async with eng_upd_conn(eng) as conn:
+                        await conn.execute(
+                            update(OrderConfirmation)
+                            .where(OrderConfirmation.confirmation_id == p_c.confirmation_id)
+                            .values(expires_at=text("clock_timestamp() + INTERVAL '100 milliseconds'"))
+                        )
+                    exp_c = (await self._snapshot_state(sf, u_c))["confs"][0].expires_at  # type: ignore[index]
+                    captured_cte_sql.clear()
+                    async with sf() as raw_s:
+                        proxy_c = _PauseBeforeGuardedConsent(raw_s, p_c.confirmation_id)
+                        with self.assertRaises(AppError) as ctx_c:
+                            await record_consent(
+                                proxy_c, u_c, p_c.confirmation_id,  # type: ignore[arg-type]
+                                OrderConsentRequest(step=2, order_fingerprint=p_c.order_fingerprint, total_amount=2001),
+                                now=_OPEN_DAY_IST,
+                            )
+                    self.assertTrue(proxy_c.paused)
+                    self.assertEqual((ctx_c.exception.status_code, ctx_c.exception.code), (409, "CONFIRMATION_EXPIRED"))
+                    after_c = await self._snapshot_state(sf, u_c)
+                    conf_c: OrderConfirmation = after_c["confs"][0]  # type: ignore[index]
+                    self.assertEqual(conf_c.first_consented_at, first_c)
+                    self.assertEqual(conf_c.consent_channel, "rest_consent")
+                    self.assertIsNone(conf_c.second_consented_at)
+                    self.assertEqual(conf_c.expires_at, exp_c)
+                    self.assertEqual(after_c["orders"], [])
+                    print(f"F-01 Test C step-2 expiry rejected; SQL={captured_cte_sql[-1]}")
+                finally:
+                    async with eng_upd_conn(eng) as conn:
+                        await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=150))
+
+                # Confirm zero orders/items/events and cross-user state untouched
+                async with sf() as check_s:
+                    counts = (
+                        (await check_s.execute(select(func.count(Order.id)))).scalar_one(),
+                        (await check_s.execute(select(func.count(OrderItem.id)))).scalar_one(),
+                        (await check_s.execute(select(func.count(OrderEvent.id)))).scalar_one(),
+                    )
+                self.assertEqual(counts, (0, 0, 0))
+                other_after = await self._snapshot_state(sf, u_other)
+                self.assertEqual(other_after["items"], other_before["items"])
+                self.assertEqual(other_after["confs"][0].confirmation_id, other_prev.confirmation_id)  # type: ignore[index]
+                self.assertEqual(other_after["confs"][0].status, ConfirmationStatusEnum.PENDING)  # type: ignore[index]
+            finally:
+                event.remove(eng.sync_engine, "before_cursor_execute", _capture_cte)
+                await asyncio.gather(obs_eng.dispose(), eng.dispose(), return_exceptions=True)
+
+        asyncio.run(_run())
+
+    def test_14_f02_consent_state_integrity_f04_snapshot_and_f06_monetary(self) -> None:
+        """F-02, F-04, F-06: Invalid consent states, snapshot tampering, and monetary integer bounds."""
+
+        async def _run() -> None:
+            eng = create_async_engine(self.test_url)
+            sf = async_sessionmaker(eng, class_=AsyncSession, expire_on_commit=False)
+            try:
+                async def _prep(price: int = 150) -> tuple[UUID, OrderPreviewResponse]:
+                    if price != 150:
+                        async with eng_upd_conn(eng) as conn:
+                            await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=price))
+                    uid = await self._create_user(sf, budget_max=5000)
+                    async with sf() as s:
+                        await add_to_cart(s, uid, CartItemAddRequest(dish_id="D9950", quantity=1), now=_OPEN_DAY_IST)
+                    async with sf() as s:
+                        pv = await preview_order(s, uid, now=_OPEN_DAY_IST)
+                    return uid, pv
+
+                # 1. F-02 DB-permitted inconsistent states rejected with 409 CONFIRMATION_INVALID (no mutation!)
+                f02_cases: list[tuple[str, dict[str, object], int]] = [
+                    ("null_channel_with_first", {"first_consented_at": text("created_at + INTERVAL '1 second'"), "consent_channel": None}, 150),
+                    ("unknown_channel_with_first", {"first_consented_at": text("created_at + INTERVAL '1 second'"), "consent_channel": "llm_auto"}, 150),
+                    ("channel_without_first", {"first_consented_at": None, "consent_channel": "rest_consent"}, 150),
+                    ("first_before_created", {"first_consented_at": text("created_at - INTERVAL '1 second'"), "consent_channel": "rest_consent"}, 150),
+                    ("first_at_expiry", {"first_consented_at": text("expires_at"), "consent_channel": "rest_consent"}, 150),
+                    ("first_after_expiry", {"first_consented_at": text("expires_at + INTERVAL '1 second'"), "consent_channel": "rest_consent"}, 150),
+                    ("future_first", {"first_consented_at": text("clock_timestamp() + INTERVAL '60 seconds'"), "consent_channel": "rest_consent"}, 150),
+                    ("pending_with_consumed_at", {"consumed_at": text("clock_timestamp()")}, 150),
+                    ("future_second", {"first_consented_at": text("created_at"), "second_consented_at": text("clock_timestamp() + INTERVAL '60 seconds'"), "consent_channel": "rest_consent"}, 2001),
+                ]
+                try:
+                    for label, vals, price in f02_cases:
+                        uid, pv = await _prep(price)
+                        async with eng_upd_conn(eng) as conn:
+                            await conn.execute(
+                                update(OrderConfirmation)
+                                .where(OrderConfirmation.confirmation_id == pv.confirmation_id)
+                                .values(**vals)
+                            )
+                        before_conf = (await self._snapshot_state(sf, uid))["confs"][0]  # type: ignore[index]
+                        async with sf() as s:
+                            with self.assertRaises(AppError, msg=label) as ctx:
+                                await place_order(s, uid, OrderPlaceRequest(confirmation_id=pv.confirmation_id), now=_OPEN_DAY_IST)
+                        self.assertEqual((ctx.exception.status_code, ctx.exception.code), (409, "CONFIRMATION_INVALID"), label)
+                        after_snap = await self._snapshot_state(sf, uid)
+                        self.assertEqual(after_snap["orders"], [], label)
+                        after_conf = after_snap["confs"][0]  # type: ignore[index]
+                        self.assertEqual(after_conf.consent_channel, before_conf.consent_channel, label)
+                        self.assertEqual(after_conf.first_consented_at, before_conf.first_consented_at, label)
+                        if price != 150:
+                            async with eng_upd_conn(eng) as conn:
+                                await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=150))
+
+                    # Invalid existing first consent during step 2 must NOT silently overwrite invalid channel
+                    uid_s2, pv_s2 = await _prep(2001)
+                    async with eng_upd_conn(eng) as conn:
+                        await conn.execute(
+                            update(OrderConfirmation)
+                            .where(OrderConfirmation.confirmation_id == pv_s2.confirmation_id)
+                            .values(first_consented_at=text("created_at"), consent_channel="untrusted_channel")
+                        )
+                    async with sf() as s:
+                        with self.assertRaises(AppError) as ctx_s2_inv:
+                            await record_consent(
+                                s, uid_s2, pv_s2.confirmation_id,
+                                OrderConsentRequest(step=2, order_fingerprint=pv_s2.order_fingerprint, total_amount=2001),
+                                now=_OPEN_DAY_IST,
+                            )
+                    self.assertEqual((ctx_s2_inv.exception.status_code, ctx_s2_inv.exception.code), (409, "CONFIRMATION_INVALID"))
+                    s2_conf: OrderConfirmation = (await self._snapshot_state(sf, uid_s2))["confs"][0]  # type: ignore[index]
+                    self.assertEqual(s2_conf.consent_channel, "untrusted_channel")
+                    self.assertIsNone(s2_conf.second_consented_at)
+                finally:
+                    async with eng_upd_conn(eng) as conn:
+                        await conn.execute(update(Dish).where(Dish.id == "D9950").values(price=150))
+
+                # Helper-level validation for DB-constraint-blocked impossible states
+                now_ref = datetime.now(timezone.utc)
+                base_ns = dict(
+                    consumed_at=None, order_id=None, total_amount=150,
+                    requires_second_confirmation=False,
+                    created_at=now_ref - timedelta(seconds=10),
+                    expires_at=now_ref + timedelta(seconds=100),
+                    first_consented_at=None, second_consented_at=None, consent_channel=None,
+                )
+                for label, overrides in (
+                    ("inconsistent_flag", {"total_amount": 2001, "requires_second_confirmation": False}),
+                    ("second_without_first", {"total_amount": 2001, "requires_second_confirmation": True, "second_consented_at": now_ref}),
+                    ("second_on_low_value", {"first_consented_at": now_ref, "second_consented_at": now_ref, "consent_channel": "rest_consent"}),
+                    ("second_before_first", {"total_amount": 2001, "requires_second_confirmation": True, "first_consented_at": now_ref, "second_consented_at": now_ref - timedelta(seconds=1), "consent_channel": "rest_consent"}),
+                    ("pending_with_order_id", {"order_id": uuid4()}),
+                ):
+                    ns = SimpleNamespace(**dict(base_ns, **overrides))
+                    with self.assertRaises(AppError, msg=label) as ctx_h:
+                        _validate_consent_state(ns, authoritative_now=now_ref)  # type: ignore[arg-type]
+                    self.assertEqual((ctx_h.exception.status_code, ctx_h.exception.code), (409, "CONFIRMATION_INVALID"), label)
+                print(f"F-02 verified: db_cases={len(f02_cases) + 1} helper_cases=5 all->409 CONFIRMATION_INVALID")
+
+                # 2. F-04 snapshot reconciliation tampering cases
+                snap_cases: list[tuple[str, dict[str, object]]] = [
+                    ("empty_snapshot", {"items_snapshot": []}),
+                    ("bad_keys", {"items_snapshot": [{"dish_id": "D9950", "name": "Order Veg Control", "quantity": 1}]}),
+                    ("wrong_qty", {"items_snapshot": [{"dish_id": "D9950", "name": "Order Veg Control", "quantity": 2, "unit_price": 150}]}),
+                    ("wrong_price", {"items_snapshot": [{"dish_id": "D9950", "name": "Order Veg Control", "quantity": 1, "unit_price": 149}]}),
+                    ("duplicate_dish", {"items_snapshot": [{"dish_id": "D9950", "name": "Order Veg Control", "quantity": 1, "unit_price": 150}, {"dish_id": "D9950", "name": "Order Veg Control", "quantity": 1, "unit_price": 150}]}),
+                    ("wrong_delivery_address", {"delivery_address": "Tampered Address"}),
+                ]
+                for label, mut in snap_cases:
+                    u_sn, p_sn = await _prep(150)
+                    async with sf() as s:
+                        await record_consent(
+                            s, u_sn, p_sn.confirmation_id,
+                            OrderConsentRequest(step=1, order_fingerprint=p_sn.order_fingerprint, total_amount=150),
+                            now=_OPEN_DAY_IST,
+                        )
+                    async with eng_upd_conn(eng) as conn:
+                        await conn.execute(
+                            update(OrderConfirmation)
+                            .where(OrderConfirmation.confirmation_id == p_sn.confirmation_id)
+                            .values(**mut)
+                        )
+                    async with sf() as s:
+                        with self.assertRaises(AppError, msg=label) as ctx_sn:
+                            await place_order(s, u_sn, OrderPlaceRequest(confirmation_id=p_sn.confirmation_id), now=_OPEN_DAY_IST)
+                    self.assertEqual((ctx_sn.exception.status_code, ctx_sn.exception.code), (409, "CONFIRMATION_INVALID"), label)
+                    self.assertEqual((await self._snapshot_state(sf, u_sn))["orders"], [], label)
+                print(f"F-04 snapshot reconciliation verified: cases={len(snap_cases)} all->409 CONFIRMATION_INVALID")
+
+                # 3. F-06 monetary range bounds (zero catalog edits)
+                self.assertEqual(_validate_monetary_int(1, name="unit_price"), 1)
+                self.assertEqual(_validate_monetary_int(PG_INT32_MAX, name="total_amount"), PG_INT32_MAX)
+                for bad_m in (0, -1, True, False, "100", 1.5, PG_INT32_MAX + 1):
+                    with self.assertRaises(AppError, msg=f"bad_m={bad_m!r}") as ctx_m:
+                        _validate_monetary_int(bad_m, name="total_amount")
+                    self.assertEqual((ctx_m.exception.status_code, ctx_m.exception.code), (422, "VALIDATION"))
+                # Line/cumulative overflow via _compute_validated_total
+                overflow_pair = (SimpleNamespace(quantity=2), SimpleNamespace(id="D_OVF", price=PG_INT32_MAX))
+                with self.assertRaises(AppError) as ctx_ovf:
+                    _compute_validated_total([overflow_pair])  # type: ignore[list-item]
+                self.assertEqual((ctx_ovf.exception.status_code, ctx_ovf.exception.code), (422, "VALIDATION"))
+                print(f"F-06 monetary bounds verified: max={PG_INT32_MAX} overflow_rejected=True")
+            finally:
+                await eng.dispose()
+
+        asyncio.run(_run())
+
+
+def eng_upd_conn(eng):
+    class _Ctx:
+        async def __aenter__(self_inner):
+            self_inner.cm = eng.begin()
+            conn = await self_inner.cm.__aenter__()
+            await _verify_connected_test_db(conn)
+            return conn
+
+        async def __aexit__(self_inner, exc_type, exc, tb):
+            return await self_inner.cm.__aexit__(exc_type, exc, tb)
+
+    return _Ctx()
 
 
 if __name__ == "__main__":
