@@ -45,8 +45,13 @@ from app.models.order import Order, OrderConfirmation, OrderEvent, OrderItem
 from app.models.user import User, UserAllergen, UserProfile
 from app.schemas.cart import CartWarningOut
 from app.schemas.order import (
+    OrderCancelRequest,
+    OrderCancelResponse,
     OrderConsentRequest,
     OrderConsentResponse,
+    OrderDetailResponse,
+    OrderEventOut,
+    OrderListResponse,
     OrderOut,
     OrderPlaceRequest,
     OrderPlaceResponse,
@@ -66,6 +71,16 @@ _SECOND_CONFIRMATION_THRESHOLD = 2000
 _REST_CONSENT_CHANNEL = "rest_consent"
 _ALLOWED_CONSENT_CHANNELS: frozenset[str] = frozenset({_REST_CONSENT_CHANNEL})
 _SNAPSHOT_ITEM_KEYS: frozenset[str] = frozenset({"dish_id", "name", "quantity", "unit_price"})
+
+# Centralized guarded state machine for order lifecycle transitions.
+_ALLOWED_ORDER_TRANSITIONS: dict[OrderStatusEnum, frozenset[OrderStatusEnum]] = {
+    OrderStatusEnum.PLACED: frozenset({OrderStatusEnum.ACCEPTED, OrderStatusEnum.CANCELLED}),
+    OrderStatusEnum.ACCEPTED: frozenset({OrderStatusEnum.PREPARING, OrderStatusEnum.CANCELLED}),
+    OrderStatusEnum.PREPARING: frozenset({OrderStatusEnum.OUT_FOR_DELIVERY}),
+    OrderStatusEnum.OUT_FOR_DELIVERY: frozenset({OrderStatusEnum.DELIVERED}),
+    OrderStatusEnum.DELIVERED: frozenset(),
+    OrderStatusEnum.CANCELLED: frozenset(),
+}
 
 # Single-evaluation PostgreSQL clock_timestamp() CTE guarantees the expiry check
 # and recorded timestamp share one authoritative wall-clock instant at write execution.
@@ -665,6 +680,36 @@ async def _resolve_delivery_and_eta(
         max_prep_minutes + travel_minutes,
         eta_source,
         eta_is_estimated,
+    )
+
+
+async def _verify_user_exists(session: AsyncSession, user_id: UUID) -> None:
+    user = (
+        await session.execute(
+            select(User.id)
+            .where(User.id == user_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if user is None:
+        raise AppError(
+            status_code=401,
+            code="UNAUTHENTICATED",
+            message="Invalid or expired authentication token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+def _order_to_out(order: Order) -> OrderOut:
+    return OrderOut(
+        id=order.id,
+        status=order.status,
+        restaurant_id=str(order.restaurant_id),
+        total_amount=int(order.total_amount),
+        eta_minutes=int(order.eta_minutes),
+        eta_source=order.eta_source,
+        eta_is_estimated=bool(order.eta_is_estimated),
+        placed_at=order.placed_at,
     )
 
 
@@ -1315,6 +1360,235 @@ async def place_order(
                 details={},
             ) from exc
         raise
+
+
+async def list_orders(
+    session: AsyncSession,
+    user_id: UUID,
+) -> OrderListResponse:
+    """Return all orders owned by the authenticated user ordered newest-first."""
+    try:
+        async with session.begin():
+            await _verify_user_exists(session, user_id)
+            orders = (
+                await session.execute(
+                    select(Order)
+                    .where(Order.user_id == user_id)
+                    .order_by(Order.placed_at.desc(), Order.id.desc())
+                    .execution_options(populate_existing=True)
+                )
+            ).scalars().all()
+            return OrderListResponse(orders=[_order_to_out(order) for order in orders])
+    except AppError:
+        raise
+    except Exception as exc:
+        if is_db_connectivity_error(exc):
+            raise AppError(
+                status_code=503,
+                code="DATABASE_UNAVAILABLE",
+                message="Database connectivity check failed.",
+                details={},
+            ) from exc
+        raise
+
+
+async def get_order_detail(
+    session: AsyncSession,
+    user_id: UUID,
+    order_id: UUID,
+) -> OrderDetailResponse:
+    """Return an owned order and its chronological event timeline from one SQL snapshot."""
+    try:
+        async with session.begin():
+            await _verify_user_exists(session, user_id)
+            rows = (
+                await session.execute(
+                    select(Order, OrderEvent)
+                    .outerjoin(OrderEvent, OrderEvent.order_id == Order.id)
+                    .where(Order.id == order_id, Order.user_id == user_id)
+                    .order_by(OrderEvent.occurred_at.asc(), OrderEvent.id.asc())
+                    .execution_options(populate_existing=True)
+                )
+            ).all()
+            if not rows:
+                raise AppError(
+                    status_code=404,
+                    code="ORDER_NOT_FOUND",
+                    message="Order not found.",
+                    details={},
+                )
+            order = rows[0][0]
+            events = [
+                OrderEventOut(
+                    from_status=event.from_status,
+                    to_status=event.to_status,
+                    occurred_at=event.occurred_at,
+                )
+                for _, event in rows
+                if event is not None
+            ]
+            return OrderDetailResponse(order=_order_to_out(order), events=events)
+    except AppError:
+        raise
+    except Exception as exc:
+        if is_db_connectivity_error(exc):
+            raise AppError(
+                status_code=503,
+                code="DATABASE_UNAVAILABLE",
+                message="Database connectivity check failed.",
+                details={},
+            ) from exc
+        raise
+
+
+def _validate_transition_note(note: object) -> str | None:
+    if note is None:
+        return None
+    if not isinstance(note, str):
+        raise AppError(
+            status_code=422,
+            code="VALIDATION",
+            message="Order transition note must be a string.",
+            details={"field": "reason"},
+        )
+    if "\x00" in note:
+        raise AppError(
+            status_code=422,
+            code="VALIDATION",
+            message="Order transition note cannot contain NUL characters.",
+            details={"field": "reason"},
+        )
+    if len(note) > 255:
+        raise AppError(
+            status_code=422,
+            code="VALIDATION",
+            message="Order transition note exceeds maximum length of 255 characters.",
+            details={"field": "reason"},
+        )
+    return note
+
+
+async def transition_order_status(
+    session: AsyncSession,
+    order_id: UUID,
+    to_status: OrderStatusEnum,
+    *,
+    note: str | None = None,
+    expected_user_id: UUID | None = None,
+) -> OrderOut:
+    """Internal guarded state-machine transition persisting status, updated_at, and OrderEvent.
+
+    Restricted to trusted backend workflows; never expose directly as a public user endpoint.
+    """
+    if not isinstance(to_status, OrderStatusEnum):
+        raise AppError(
+            status_code=409,
+            code="INVALID_STATE_TRANSITION",
+            message="Unsupported order status transition.",
+            details={},
+        )
+    validated_note = _validate_transition_note(note)
+
+    try:
+        async with session.begin():
+            if expected_user_id is not None:
+                await _verify_user_exists(session, expected_user_id)
+
+            stmt = select(Order).where(Order.id == order_id)
+            if expected_user_id is not None:
+                stmt = stmt.where(Order.user_id == expected_user_id)
+            order = (
+                await session.execute(
+                    stmt.with_for_update().execution_options(populate_existing=True)
+                )
+            ).scalar_one_or_none()
+            if order is None:
+                raise AppError(
+                    status_code=404,
+                    code="ORDER_NOT_FOUND",
+                    message="Order not found.",
+                    details={},
+                )
+
+            current_status = order.status
+            allowed_targets = _ALLOWED_ORDER_TRANSITIONS.get(current_status, frozenset())
+            if to_status not in allowed_targets:
+                raise AppError(
+                    status_code=409,
+                    code="INVALID_STATE_TRANSITION",
+                    message=f"Cannot transition order from {current_status.value} to {to_status.value}.",
+                    details={
+                        "from_status": current_status.value,
+                        "to_status": to_status.value,
+                    },
+                )
+
+            last_occurred_at = (
+                await session.execute(
+                    select(func.max(OrderEvent.occurred_at)).where(OrderEvent.order_id == order.id)
+                )
+            ).scalar_one()
+            db_now = await _fetch_db_clock_utc(session)
+            transition_ts = (
+                last_occurred_at
+                if last_occurred_at is not None and db_now < last_occurred_at
+                else db_now
+            )
+
+            upd_result = await session.execute(
+                update(Order)
+                .where(Order.id == order.id, Order.status == current_status)
+                .values(status=to_status, updated_at=transition_ts)
+            )
+            if upd_result.rowcount != 1:
+                raise AppError(
+                    status_code=409,
+                    code="INVALID_STATE_TRANSITION",
+                    message="Order status changed concurrently.",
+                    details={},
+                )
+
+            session.add(
+                OrderEvent(
+                    order_id=order.id,
+                    from_status=current_status,
+                    to_status=to_status,
+                    note=validated_note,
+                    occurred_at=transition_ts,
+                )
+            )
+            await session.flush()
+            await session.refresh(order)
+            return _order_to_out(order)
+    except AppError:
+        raise
+    except Exception as exc:
+        if is_db_connectivity_error(exc):
+            raise AppError(
+                status_code=503,
+                code="DATABASE_UNAVAILABLE",
+                message="Database connectivity check failed.",
+                details={},
+            ) from exc
+        raise
+
+
+async def cancel_order(
+    session: AsyncSession,
+    user_id: UUID,
+    order_id: UUID,
+    payload: OrderCancelRequest | None = None,
+) -> OrderCancelResponse:
+    """Cancel an owned order if it is in PLACED or ACCEPTED status."""
+    reason = None if payload is None else payload.reason
+    order_out = await transition_order_status(
+        session,
+        order_id,
+        OrderStatusEnum.CANCELLED,
+        note=reason,
+        expected_user_id=user_id,
+    )
+    return OrderCancelResponse(order=order_out)
 
 
 async def preview_order(

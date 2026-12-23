@@ -149,3 +149,57 @@ class OrderPlaceResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     order: OrderOut
+
+
+class OrderEventOut(BaseModel):
+    """Public order state-transition event (excludes internal notes)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    from_status: OrderStatusEnum | None
+    to_status: OrderStatusEnum
+    occurred_at: datetime
+
+
+class OrderListResponse(BaseModel):
+    """Approved REST response contract for GET /api/orders."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    orders: list[OrderOut]
+
+
+class OrderDetailResponse(BaseModel):
+    """Approved REST response contract for GET /api/orders/{id}."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    order: OrderOut
+    events: list[OrderEventOut]
+
+
+class OrderCancelRequest(BaseModel):
+    """Optional POST /api/orders/{id}/cancel request body."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str | None = Field(default=None, max_length=255)
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def _validate_reason(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("reason must be a string.")
+        if "\x00" in value:
+            raise ValueError("reason cannot contain NUL characters.")
+        return value
+
+
+class OrderCancelResponse(BaseModel):
+    """Approved REST response contract for POST /api/orders/{id}/cancel."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    order: OrderOut
