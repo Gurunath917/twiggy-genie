@@ -1,10 +1,10 @@
 # Twiggy Genie
 
-Twiggy Genie is an AI-powered conversational food ordering assistant under active development for the **India AI Open — Round 2 (AI Engineer — Build)** competition.
+Twiggy Genie is a conversational food ordering project for **India AI Open — Round 2 (AI Engineer — Build)**. The **Commerce API (M1–M4) is implemented**. You can register, browse compatible menus, manage a cart, approve an exact order total, place the order and track or cancel it through Swagger UI.
 
-It is designed around a deterministic commerce backend (PostgreSQL, FastAPI, SQLAlchemy, Alembic) with strict safety guardrails for dietary preferences, allergen exclusions, restaurant operating hours, and explicit backend-verified order consent, paired with an MCP tool server and a streaming conversational AI agent.
+**20 REST operations · 16 paths · 125 test methods across 14 modules.** The MCP server, conversational agent, web client, evaluation harness and deployment are planned for M5–M8.
 
-**Current scope:** Milestones **M1.1–M2.3** are implemented, audited, live-verified locally, and committed (project foundation, PostgreSQL schema and migrations, FastAPI core, dataset validation and transactional seeding, registration/login with Argon2id and HS256 JWTs, and authenticated user profile retrieval and updates). The remainder of **M2** (restaurant discovery and menu browsing), plus cart and order workflows, the `/mcp` server, the conversational agent, the React frontend, the 40-intent evaluation harness, and public deployment are planned in subsequent milestones.
+Start with [local setup](#local-installation-and-setup-windows-powershell), then follow the [Swagger walkthrough](#swagger-evaluator-walkthrough). See [testing](#testing) for database isolation and previously reported results.
 
 ## Table of Contents
 
@@ -17,13 +17,20 @@ It is designed around a deterministic commerce backend (PostgreSQL, FastAPI, SQL
 - [Local Installation and Setup (Windows PowerShell)](#local-installation-and-setup-windows-powershell)
 - [Environment Variables](#environment-variables)
 - [Implemented API Endpoints](#implemented-api-endpoints)
-- [Swagger Authentication](#swagger-authentication)
+- [Shopping and Order Rules](#shopping-and-order-rules)
+  - [Diet and allergens](#diet-and-allergens)
+  - [Restaurant availability and ETA](#restaurant-availability-and-eta)
+  - [Cart management](#cart-management)
+  - [Preview, consent and placement](#preview-consent-and-placement)
+  - [Tracking and cancellation](#tracking-and-cancellation)
+- [Swagger Evaluator Walkthrough](#swagger-evaluator-walkthrough)
+- [Error Handling](#error-handling)
 - [Authentication and Security](#authentication-and-security)
 - [Testing](#testing)
 - [Live Verification Status](#live-verification-status)
 - [Demo Access and Deployment](#demo-access-and-deployment)
 - [Architecture Documentation](#architecture-documentation)
-- [AI Usage Log (Day 1)](#ai-usage-log-day-1)
+- [AI Usage Log](#ai-usage-log)
 - [Current Limitations and Roadmap](#current-limitations-and-roadmap)
 
 ---
@@ -41,67 +48,39 @@ It is designed around a deterministic commerce backend (PostgreSQL, FastAPI, SQL
 | Transactional profile updates | Completed | `PATCH /api/me` with `SELECT FOR UPDATE`, allergen diff sync, and monotonic `updated_at` (**M2.3**) |
 | User ownership enforcement | Completed | JWT-derived identity only; cross-user query/body identity overrides ignored or rejected (**M2.3**) |
 | Profile preference management | Completed | Diet, allergens, city, budget, `address_line`, and paired `lat`/`lng` persistence (**M2.3**) |
-| Restaurant discovery | Planned | Deterministic city, diet, allergen, spice, and IST `open_hours` filtering (**M2**) |
-| Menu browsing | Planned | Restaurant detail and filtered menu endpoints (**M2**) |
-| Cart management | Planned | Row-locked cart mutations, restaurant-switch guard, deterministic diet/allergen/availability validators (**M3**) |
-| Order placement and tracking | Planned | Two-step backend consent (`> ₹2,000`), guarded `place_order`, state machine, ETA calculation (**M4**) |
+| Restaurant discovery | Completed | City, cuisine, name, price band, compatible vegetarian options, current IST availability and travel ETA (**M2**) |
+| Menu browsing | Completed | Profile restrictions, additional allergen exclusions, price and spice filters (**M2**) |
+| Cart management | Completed | Owner-scoped cart, row locks, versioning, restaurant switching and confirmation invalidation (**M3**) |
+| Orders | Completed | Live repricing, explicit consent, single-use placement, history, event timeline and cancellation (**M4**) |
 | MCP server | Planned | Streamable HTTP `/mcp` server exposing 8 typed tools with bearer JWT auth (**M5**) |
 | Conversational AI agent | Planned | Bounded tool-calling orchestrator with SSE streaming and prompt-injection defense (**M6**) |
 | Frontend | Planned | React + Vite client with chat SSE pane, live cart panel, and consent UI (**M7**) |
 | Evaluation framework | Planned | Automated 40-intent end-to-end evaluation harness (**M8**) |
-| Deployment | Planned | Public hosting and containerized deployment pending |
+| Deployment and submission | Planned | Containerized deployment, public hosting and competition submission (**M8**) |
 
 ---
 
 ## System Architecture
 
-The diagram below distinguishes the **implemented backend foundation (M1.1–M2.3)** from **planned components (remaining M2–M8)**. Full architectural specifications are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Solid arrows show the implemented Commerce API. Dashed arrows show planned integrations. Business rules and transactions live in the [services](backend/app/services/) shared by the REST routes and future tools. See the [architecture](docs/ARCHITECTURE.md) for request flows.
 
 ```mermaid
 flowchart LR
-    subgraph Client["Client & External Consumers (Planned)"]
-        FE["React + Vite Frontend (M7)"]
-        EVAL["40-Intent Eval Harness (M8)"]
-        MCP_CLIENT["External MCP Client (M5)"]
-    end
-
-    subgraph API["FastAPI Process (Implemented Core + Planned Modules)"]
-        HEALTH["GET /api/health & /api/health/db (Implemented)"]
-        AUTH["POST /api/auth/register & /login (Implemented)"]
-        DEPS["HTTPBearer JWT Auth Dependency (Implemented)"]
-        PROFILE["GET & PATCH /api/me + Profile Service (Implemented)"]
-        CORE["Config, Logging Redaction, Error Envelope, Rate Limiter (Implemented)"]
-        CATALOG["Catalog, Cart & Order Routes (Planned M2-M4)"]
-        AGENT["Genie Agent & /api/chat SSE (Planned M6)"]
-        MCP["Streamable HTTP /mcp Server (Planned M5)"]
-    end
-
-    subgraph Data["Data Layer (Implemented)"]
-        PG[("PostgreSQL 16<br/>14 App Tables + alembic_version (15 Total)<br/>Alembic d6557ed94fa3")]
-        SEED["scripts/seed.py<br/>Dataset Validator & Loader"]
-    end
-
-    FE -.-> AUTH
-    FE -.-> PROFILE
-    FE -.-> CATALOG
-    FE -.-> AGENT
-    EVAL -.-> AGENT
-    MCP_CLIENT -.-> MCP
-
-    AUTH --> CORE
-    HEALTH --> CORE
-    PROFILE --> DEPS
-    DEPS --> CORE
-    DEPS --> PG
-    AUTH --> PG
-    HEALTH --> PG
-    PROFILE --> PG
-    SEED --> PG
-
-    CATALOG -.-> DEPS
-    CATALOG -.-> PG
-    MCP -.-> CATALOG
-    AGENT -.-> MCP
+    Client["Swagger UI or REST client"] --> API["FastAPI /api"]
+    API --> Public["Health and authentication"]
+    API --> Protected["JWT dependencies"]
+    Protected --> Routes["Profile, catalog, cart and orders"]
+    Routes --> Services["Commerce services"]
+    Public --> Services
+    Services --> DB[("PostgreSQL 16")]
+    Seed["Validated dataset loader"] --> DB
+    Web["Web client (M7)"] -.-> API
+    Web -.-> Agent["Streaming chat (M6)"]
+    Eval["Evaluation (M8)"] -.-> Agent
+    Agent -.-> Tools["Eight MCP tools (M5)"]
+    External["External client"] -.-> MCP["Streamable HTTP /mcp (M5)"]
+    MCP -.-> Tools
+    Tools -.-> Services
 ```
 
 ---
@@ -109,14 +88,17 @@ flowchart LR
 ## Technology Stack
 
 ### Implemented
+
 - **Language & Runtime:** Python 3.12
 - **Web Framework:** FastAPI, Uvicorn (`uvicorn[standard]`), HTTPX
 - **Database & Migrations:** PostgreSQL 16, SQLAlchemy (async), `asyncpg`, Alembic
 - **Configuration & Validation:** Pydantic v2, `pydantic-settings`, `python-dotenv`
 - **Security:** `argon2-cffi==25.1.0` (Argon2id password hashing), `PyJWT==2.15.1` (HS256)
+- **Time zones:** Python `zoneinfo` with `tzdata==2026.6` for `Asia/Kolkata`
 - **Testing:** `unittest` (`IsolatedAsyncioTestCase` / `TestCase`) with FastAPI `TestClient`
 
 ### Planned
+
 - **AI & Tooling:** Provider-agnostic LLM client (M6), Streamable HTTP MCP server at `/mcp` (M5)
 - **Frontend:** React + Vite with SSE streaming and custom UI (M7)
 - **Evaluation:** End-to-end 40-intent behavioral and guardrail evaluation suite (M8)
@@ -125,7 +107,7 @@ flowchart LR
 
 ## Repository Structure
 
-Tracked structure in Git (directories excluded by `.gitignore` such as `.venv/`, `.env`, and `data/raw/twiggy_genie_v1/` are not included in a fresh clone; `eval/` and `frontend/` are currently empty placeholders awaiting M7–M8):
+The [backend dependencies](backend/requirements.txt) and [initial migration](backend/alembic/versions/d6557ed94fa3_initial_schema.py) are tracked. A fresh clone excludes `.venv/`, `.env` and the competition dataset. Empty `frontend/` and `eval/` placeholders may also be absent.
 
 ```text
 twiggy-genie/
@@ -134,69 +116,20 @@ twiggy-genie/
 ├── README.md
 ├── backend/
 │   ├── alembic.ini
+│   ├── alembic/             # Migration environment and versions
 │   ├── requirements.txt
-│   ├── alembic/
-│   │   ├── env.py
-│   │   ├── README
-│   │   ├── script.py.mako
-│   │   └── versions/
-│   │       └── d6557ed94fa3_initial_schema.py
 │   ├── app/
-│   │   ├── main.py
-│   │   ├── __init__.py
-│   │   ├── api/
-│   │   │   ├── __init__.py
-│   │   │   ├── deps.py
-│   │   │   ├── router.py
-│   │   │   └── routes/
-│   │   │       ├── __init__.py
-│   │   │       ├── auth.py
-│   │   │       ├── health.py
-│   │   │       └── profile.py
-│   │   ├── core/
-│   │   │   ├── __init__.py
-│   │   │   ├── config.py
-│   │   │   ├── errors.py
-│   │   │   ├── logging.py
-│   │   │   ├── rate_limit.py
-│   │   │   └── security.py
-│   │   ├── db/
-│   │   │   ├── __init__.py
-│   │   │   ├── base.py
-│   │   │   ├── errors.py
-│   │   │   ├── session.py
-│   │   │   └── validation.py
-│   │   ├── models/
-│   │   │   ├── __init__.py
-│   │   │   ├── cart.py
-│   │   │   ├── catalog.py
-│   │   │   ├── chat.py
-│   │   │   ├── enums.py
-│   │   │   ├── order.py
-│   │   │   └── user.py
-│   │   ├── schemas/
-│   │   │   ├── __init__.py
-│   │   │   ├── auth.py
-│   │   │   └── profile.py
-│   │   └── services/
-│   │       ├── __init__.py
-│   │       ├── auth_service.py
-│   │       ├── profile_service.py
-│   │       └── seed_service.py
-│   └── tests/
-│       ├── test_api_foundation.py
-│       ├── test_auth.py
-│       ├── test_db_schema.py
-│       ├── test_profile.py
-│       └── test_seed.py
-├── docs/
-│   ├── AGENT_DESIGN.md
-│   ├── API_DESIGN.md
-│   ├── ARCHITECTURE.md
-│   ├── DATABASE_DESIGN.md
-│   ├── IMPLEMENTATION_PLAN.md
-│   ├── MCP_DESIGN.md
-│   └── SECURITY_AND_GUARDRAILS.md
+│   │   ├── main.py          # FastAPI factory and lifespan
+│   │   ├── api/             # deps.py, router.py and routes/
+│   │   │   └── routes/      # health, auth, profile, restaurants, menus, cart, orders
+│   │   ├── core/            # Settings, errors, logging, rate limits, security
+│   │   ├── db/              # Async sessions, metadata and target validation
+│   │   ├── models/          # 14 application tables and enums
+│   │   ├── schemas/         # Auth, profile, restaurant, menu, cart and order contracts
+│   │   └── services/        # Auth, profile, seed, discovery, menu, cart, order,
+│   │                        # availability, compatibility and ETA
+│   └── tests/               # 14 unittest modules
+├── docs/                    # Seven design and planning documents
 └── scripts/
     └── seed.py
 ```
@@ -209,9 +142,9 @@ twiggy-genie/
 - **PostgreSQL:** 16 (via Docker Desktop or local service)
 - **Docker Desktop:** Recommended for running PostgreSQL 16 cleanly
 - **Git:** For cloning the repository
-- **Required Local Ports:**
-  - `5433` (PostgreSQL host binding on `127.0.0.1:5433`)
-  - `8001` (FastAPI / Uvicorn API server on `127.0.0.1:8001`)
+- **Local ports**
+  - PostgreSQL binds to `127.0.0.1:5433` on the host (container port `5432`).
+  - FastAPI defaults to `8001`. Use `8002` as the alternative local development port.
 
 ---
 
@@ -250,13 +183,15 @@ data/
 
 ## Local Installation and Setup (Windows PowerShell)
 
-All commands below are for a **fresh installation**, starting from the repository root (`twiggy-genie/`) using relative paths.
+These commands are for a fresh installation using Windows PowerShell 5.1. Clone first, then run the remaining steps from the repository root. For an existing checkout, activate its `.venv` and skip setup steps already completed.
 
 ### 1. Clone the repository and create a virtual environment
 
 ```powershell
-git clone https://github.com/Gurunath917/twiggy-genie.git
-cd twiggy-genie
+$repository = Read-Host "Paste the repository clone URL"
+git clone $repository twiggy-genie
+if ($LASTEXITCODE -ne 0) { throw "Clone failed." }
+Set-Location twiggy-genie
 
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -327,7 +262,7 @@ docker exec twiggy-genie-pg pg_isready -U twiggy_user -d twiggy_genie
 
 ### 4. Run Alembic database migrations
 
-From the repository root:
+This initializes the main development schema in `twiggy_genie`. For automated tests, use the separate [test database workflow](#testing).
 
 ```powershell
 Push-Location backend
@@ -337,24 +272,32 @@ Pop-Location
 
 ### 5. Validate the dataset and seed the main database
 
-Ensure `data/raw/twiggy_genie_v1/` is populated (see [Dataset Prerequisite](#dataset-prerequisite)), then run from the repository root:
+Obtain the [competition dataset](#dataset-prerequisite) separately. Validation reads the two JSON files without connecting to PostgreSQL. The seed command explicitly authorizes a transactional seed of `twiggy_genie`. Run it only after successful validation.
 
 ```powershell
 python scripts\seed.py --validate-only
+if ($LASTEXITCODE -ne 0) { throw "Dataset validation failed." }
 python scripts\seed.py --target-db main --confirm-main
 ```
 
+The loader checks the target database, preserves dataset IDs and synchronizes catalog rows and allergen links under a transaction advisory lock. Repeating the same seed is idempotent. `--target-db test` selects the isolated database and cannot be combined with `--confirm-main`.
+
 ### 6. Start the FastAPI server
 
-From the repository root:
+Choose one port. The example uses the default `8001`. For local development on `8002`, change the first line to `$port = 8002`. The environment setting keeps the startup log aligned with Uvicorn's explicit bind port.
 
 ```powershell
+$port = 8001
+$env:API_PORT = "$port"
 Push-Location backend
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8001
-Pop-Location
+try {
+    python -m uvicorn app.main:app --host 127.0.0.1 --port $port
+} finally {
+    Pop-Location
+}
 ```
 
-Open Swagger UI at `http://127.0.0.1:8001/docs` or verify `GET http://127.0.0.1:8001/api/health`.
+Open Swagger UI at `http://127.0.0.1:8001/docs` or `http://127.0.0.1:8002/docs`. On that same port, check `GET /api/health` for liveness and `GET /api/health/db` for database readiness.
 
 ---
 
@@ -376,8 +319,11 @@ Based on `.env.example` and `backend/app/core/config.py` (`Settings`):
 | `APP_ENV` | No | `development` | `development`, `test`, or `production` |
 | `LOG_LEVEL` | No | `INFO` | `CRITICAL`, `ERROR`, `WARNING`, `INFO`, or `DEBUG` |
 | `CORS_ORIGINS` | No | `["http://localhost:5173"]` | Explicit HTTP/HTTPS origins (wildcard `*` rejected) |
-| `API_HOST` | No | `127.0.0.1` | API bind host |
-| `API_PORT` | No | `8001` | API bind port (`1`–`65535`) |
+| `API_HOST` | No | `127.0.0.1` | Application host setting. Pass the host to Uvicorn with `--host`. |
+| `API_PORT` | No | `8001` | Application port setting (1–65535). Match Uvicorn's `--port`, e.g. `8002` locally. |
+| `CONFIRMATION_TTL_SECONDS` | No | `300` | Positive lifetime in seconds for each new order preview (5 minutes by default) |
+| `SQL_ECHO` | No | `false` | SQLAlchemy statement logging |
+| `EVAL_ENABLED` | No | `false` | Reserved for the planned evaluation harness |
 | `DB_HEALTH_TIMEOUT_SECONDS` | No | `2.0` | Bounded timeout for `/api/health/db` |
 | `AUTH_RATE_LIMIT_REGISTER_PER_MIN` | No | `5` | Per-IP registration requests per 60s window |
 | `AUTH_RATE_LIMIT_LOGIN_PER_MIN` | No | `10` | Per-IP login requests per 60s window |
@@ -388,10 +334,10 @@ If a database password contains special characters when embedded in `DATABASE_UR
 
 ## Implemented API Endpoints
 
-Interactive OpenAPI / Swagger documentation is available locally at:
-`http://127.0.0.1:8001/docs`
+The [registered routers](backend/app/api/router.py) expose **20 HTTP operations** on **16 unique paths**, excluding FastAPI's documentation routes. See [REST contracts and examples](docs/API_DESIGN.md) for payloads and status codes.
 
-There are **6 implemented application operations** across **5 unique OpenAPI paths**:
+- **4 public operations** cover health (2) and authentication (2).
+- **16 authenticated operations** require a bearer JWT and cover profile (2), restaurants (2), menu (1), cart (5) and orders (6).
 
 | Method | Path | Auth | Summary |
 | --- | --- | --- | --- |
@@ -401,6 +347,23 @@ There are **6 implemented application operations** across **5 unique OpenAPI pat
 | `POST` | `/api/auth/login` | Public | Authenticate credentials and issue HS256 bearer JWT |
 | `GET` | `/api/me` | Bearer JWT | Retrieve authenticated user identity and profile |
 | `PATCH` | `/api/me` | Bearer JWT | Atomically update authenticated user profile preferences |
+| `GET` | `/api/restaurants` | Bearer JWT | Search restaurants, returns `restaurants` |
+| `GET` | `/api/restaurants/{id}` | Bearer JWT | Restaurant detail with `menu_url` |
+| `GET` | `/api/restaurants/{id}/menu` | Bearer JWT | Filtered `restaurant` and `dishes` |
+| `GET` | `/api/cart` | Bearer JWT | Read the cart without creating it |
+| `POST` | `/api/cart/items` | Bearer JWT | Add quantity and return the cart (201) |
+| `PATCH` | `/api/cart/items/{dish_id}` | Bearer JWT | Replace quantity or remove at zero |
+| `DELETE` | `/api/cart/items/{dish_id}` | Bearer JWT | Remove an item (204) |
+| `DELETE` | `/api/cart` | Bearer JWT | Clear the cart (204) |
+| `POST` | `/api/orders/preview` | Bearer JWT | Reprice and issue a pending confirmation |
+| `POST` | `/api/orders/confirmations/{confirmation_id}/consent` | Bearer JWT | Approve one step of the exact preview |
+| `POST` | `/api/orders` | Bearer JWT | Place once and return `order` (201) |
+| `GET` | `/api/orders` | Bearer JWT | List own `orders`, newest first |
+| `GET` | `/api/orders/{id}` | Bearer JWT | Return `order` and chronological `events` |
+| `POST` | `/api/orders/{id}/cancel` | Bearer JWT | Cancel an eligible order and return `order` |
+
+<details>
+<summary>Health, registration, login and profile examples</summary>
 
 ### `GET /api/health`
 Liveness probe (does not access PostgreSQL).
@@ -447,7 +410,7 @@ Creates a user account, profile, and allergen associations atomically in a singl
 ```json
 {
   "username": "demo_user_1",
-  "password": "StrongPassword!123",
+  "password": "ExampleOnly_73!",
   "diet": "veg",
   "allergens": ["peanut"],
   "city": "Bengaluru",
@@ -483,21 +446,21 @@ Verifies credentials with Argon2id (using dummy verification for unknown usernam
 ```json
 {
   "username": "demo_user_1",
-  "password": "StrongPassword!123"
+  "password": "ExampleOnly_73!"
 }
 ```
 
 **Response (`200 OK`):**
 ```json
 {
-  "token": "<JWT_TOKEN_PLACEHOLDER>",
+  "token": "<access-token>",
   "token_type": "bearer",
   "expires_in": 3600
 }
 ```
 
 ### `GET /api/me`
-Returns the authenticated user's identity and profile as a bare `UserOut` object (without the `{"user": ...}` wrapper used by registration). Account identity is derived strictly from the bearer JWT `sub` claim; unexpected query parameters cannot override the target account.
+Returns the authenticated user's identity and profile directly as `UserOut`. Registration wraps this object in `user`. Account identity comes from the verified JWT `sub` claim. Query parameters cannot override the target account.
 
 **Request:**
 ```http
@@ -575,21 +538,140 @@ Partially updates the authenticated user's profile and allergen associations in 
 
 Errors return `401 UNAUTHENTICATED` (with `WWW-Authenticate: Bearer`) for missing/invalid/expired/nonexistent-user tokens and `422 VALIDATION` for invalid request payloads.
 
----
+</details>
 
-## Swagger Authentication
+## Shopping and Order Rules
 
-1. Open `http://127.0.0.1:8001/docs`.
-2. Execute `POST /api/auth/register` with a synthetic local account payload (password `>= 8` characters).
-3. Execute `POST /api/auth/login` with the same credentials.
-4. Copy the returned `token` string from the JSON response (without surrounding quotes).
-5. Click **Authorize** at the top right of Swagger UI.
-6. Paste the raw JWT value into the `HTTPBearer` input field (do not include the `Bearer ` prefix) and click **Authorize**, then **Close**.
-7. Execute `GET /api/me` to inspect the authenticated user's profile.
-8. Execute `PATCH /api/me` with a partial update (for example, `{"budget": 500}`).
-9. Execute `GET /api/me` again to verify persistence.
+### Diet and allergens
 
-To clear authorization in Swagger UI, click **Authorize**, click **Logout**, and close the dialog.
+| Profile diet | Eligible dishes before allergen exclusions |
+| --- | --- |
+| `veg` | Vegetarian only |
+| `jain` | Vegetarian **and** `jain_friendly=true` |
+| `egg` | Vegetarian or egg |
+| `nonveg` | Any dish type |
+
+The [compatibility policy](backend/app/services/compatibility.py) excludes any dish with a matching profile allergen. An egg allergy also blocks `veg_type=egg` even if the dish lacks the egg tag. Menu filters can only narrow the profile's choices. `exclude_allergens` adds exclusions, and false flags cannot relax the profile.
+
+**Discovery** defaults to the profile city and `open_only=true`. It accepts `city`, `cuisine`, `name_query`, `open_only`, `veg_safe` and `max_price_band`. By default, `veg_safe` applies to vegetarian and Jain profiles. When enabled it requires at least one vegetarian dish that also meets the profile's allergen restrictions and, for Jain users, is Jain-friendly. Disabling this discovery filter never relaxes menu or cart safety.
+
+**Menus** support `veg_only`, `jain_friendly`, `max_price`, `spice_min`, `spice_max` and `exclude_allergens`. Price and spice bounds are inclusive. Use dish IDs because names repeat.
+
+### Restaurant availability and ETA
+
+The persisted open flag must be true and the current time in `Asia/Kolkata` must fall within the restaurant's hours. Opening is inclusive and closing is exclusive. An overnight window of `18:00-02:00` includes 01:59 and excludes 02:00. Malformed or equal boundaries count as closed. Authenticated users can still browse closed restaurants' menus.
+
+- Discovery shows travel time using haversine distance at 20 km/h, rounded up to whole minutes with a five-minute minimum.
+- Orders add the **longest** dish preparation time. Extra portions do not multiply preparation time.
+- Paired profile coordinates take precedence (`eta_source=user_coordinates`, `eta_is_estimated=false`). Otherwise the service averages all restaurants in the relevant city, including closed ones (`city_centroid`, `true`). Discovery uses the restaurant city. Orders use the profile city and deterministic decimal aggregation. If neither source is available the API returns `422 VALIDATION`.
+- In the supplied Bengaluru dataset, `R001` has 27 minutes of centroid travel. `D0001` adds 10 minutes for a **37-minute order ETA**.
+
+### Cart management
+
+The verified JWT selects the owner. `GET /api/cart` returns a consistent snapshot with `restaurant`, `items`, `subtotal`, `warnings` and `version`. A first read returns an empty cart at version 0 without creating a row. The first successful add creates the user's single active cart.
+
+- Additions accumulate by dish ID (1–50 per line). PATCH replaces the quantity (0–50). Zero removes the item. Removal and clearing remain available if ordering becomes unsafe.
+- A different restaurant triggers `409 CART_RESTAURANT_MISMATCH`. Only after explicit approval, repeat the add with `confirm_switch=true`. The replacement is atomic. A failed switch preserves the original cart.
+- Writes lock the profile before the active cart. Effective changes increment the version and expire pending confirmations. An unchanged quantity or clearing an already empty cart preserves the version.
+- The server controls prices. A request `budget` on add or preview overrides the profile budget for that operation. Exceeding it produces `BUDGET_WARNING`. Diet, allergens and availability remain mandatory.
+
+### Preview, consent and placement
+
+**Only `POST /api/orders` creates an order.** Preview and consent each have a separate purpose.
+
+1. **Preview** rechecks eligibility, refreshes changed price snapshots (bumping the cart version), sums whole-rupee dish prices × quantities without fees or taxes, and computes ETA. It expires older pending previews and issues a single-use UUID with a default **300-second** lifetime. The fingerprint binds the user, cart and version, restaurant, items, prices, total, profile preferences and resolved delivery data.
+2. **Consent** records each explicit approval through the dedicated authenticated endpoint. The request echoes the preview's exact fingerprint and total. The server verifies ownership, expiry, step order, live state and availability. A chat reply or an LLM boolean cannot authorize an order.
+3. **Placement** takes only `confirmation_id`. It rechecks the live cart, prices, profile, delivery details, restrictions and approvals. A single transaction writes the order, immutable item snapshots and first event, claims the confirmation once, expires other pending confirmations and empties the cart. The cart stays active, loses its restaurant association and advances one version. Failure rolls back the entire transaction.
+
+| Final total | Explicit approvals |
+| --- | --- |
+| ₹1,999 | One consent |
+| ₹2,000 | One consent |
+| ₹2,001 | Two separate consents |
+
+The second approval applies **strictly above ₹2,000**, regardless of budget.
+
+### Tracking and cancellation
+
+History lists the caller's orders newest first. Detail returns an order summary and chronological status events. Other users' order IDs return `404 ORDER_NOT_FOUND`.
+
+`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`
+
+Cancellation is allowed from `PLACED` or `ACCEPTED` only and appends a `CANCELLED` event. Forward transitions are internal service operations. Automatic progression is pending.
+
+## Swagger Evaluator Walkthrough
+
+Use a fresh synthetic account on a local evaluation instance. The following steps write account, cart and order records. For each request, select **Try it out**, enter the values and select **Execute**. Use the IDs and fingerprint returned by your own session.
+
+### Sign in and choose a dish
+
+1. Open `/docs` on the [configured port](#local-installation-and-setup-windows-powershell). Check both health endpoints.
+2. Register with `POST /api/auth/register` (201). Choose a unique username and a fresh local password. The values below are synthetic.
+
+   ```json
+   {"username":"demo_user_1","password":"ExampleOnly_73!","diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":350}
+   ```
+
+3. Send only the same username and password to `POST /api/auth/login` (200).
+
+   ```json
+   {"username":"demo_user_1","password":"ExampleOnly_73!"}
+   ```
+
+4. Copy `token`, select **Authorize**, paste the raw value into **HTTPBearer** without quotes or a `Bearer ` prefix, then select **Authorize** and **Close**.
+5. Read `GET /api/me`. Optionally PATCH `/api/me` with `{"budget":600}` and read it again. Registration wraps `user`, while both profile operations return the user directly.
+6. Run `GET /api/restaurants` with `city=Bengaluru` and `open_only=true`. Inspect `GET /api/restaurants/R001`. The example assumes `R001` is open (10:00–23:00 IST, closing time excluded).
+7. Run `GET /api/restaurants/R001/menu` with `veg_only=true`, `max_price=350`, `spice_min=4` and `exclude_allergens=peanut`. Choose `D0001`, Mysore Masala Dosa. If closed, choose an open compatible restaurant and use its actual dish ID, price and ETA throughout. If none are open, retry during operating hours.
+
+### Build and approve the order
+
+8. Read `GET /api/cart`. Send `{"dish_id":"D0001","quantity":1}` to `POST /api/cart/items` (201). The server returns the updated cart with a ₹343 subtotal.
+9. PATCH `/api/cart/items/D0001` with `{"quantity":2}` (₹686). To exercise two approvals, use `{"quantity":6}` instead (₹2,058). A budget warning is expected in either case.
+10. Call `POST /api/orders/preview` with `{}`. Review `items`, `total_amount`, `eta_minutes`, `expires_at` and `requires_second_confirmation`. Copy `confirmation_id` and the 64-character `order_fingerprint`. The returned `consent_url` points to a planned web page. Use the REST endpoint in step 11.
+11. After explicit approval, call `POST /api/orders/confirmations/{confirmation_id}/consent` with the returned ID in the path. Replace **both** example verification values with the returned fingerprint and integer total.
+
+    ```json
+    {"step":1,"order_fingerprint":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","total_amount":686}
+    ```
+
+12. For the ₹2,058 example, use `2058` in step 1. Expect `ready_to_place=false`. Review the total again and obtain a second explicit approval. Send a **separate** request to the same endpoint with `step` changed to `2` and the same fingerprint and total. Proceed only when `ready_to_place=true`. If the preview expires or changes, preview again and repeat approval.
+
+    For the high-value example, replace the sample fingerprint with the one from the ₹2,058 preview.
+
+    ```json
+    {"step":2,"order_fingerprint":"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789","total_amount":2058}
+    ```
+
+### Place, track and cancel
+
+13. Submit `POST /api/orders` with only the approved UUID. Replace the synthetic ID below. Expect `201` and `order.status=PLACED`. Save `order.id` and verify the empty cart via `GET /api/cart`.
+
+    ```json
+    {"confirmation_id":"c9f01234-5678-4abc-9def-0123456789ab"}
+    ```
+
+14. Use `GET /api/orders`, then `GET /api/orders/{id}` with **order.id** to inspect the timeline.
+15. While eligible, call `POST /api/orders/{id}/cancel` with `{"reason":"Local walkthrough"}`. Fetch detail again to see `CANCELLED`. Select **Authorize → Logout** to clear authorization.
+
+## Error Handling
+
+Errors use a consistent JSON envelope. For example, placement before step 1 returns HTTP 409.
+
+```json
+{"error":{"code":"CONSENT_REQUIRED","message":"Explicit user consent is required before placing an order.","details":{}}}
+```
+
+| Response | How to proceed |
+| --- | --- |
+| 401 `UNAUTHENTICATED` | Log in and authorize with a valid bearer token. |
+| 404 `RESTAURANT_NOT_FOUND`, `DISH_NOT_FOUND` or `ORDER_NOT_FOUND` | Check the selected ID and account. |
+| 409 `RESTAURANT_CLOSED` or `CART_RESTAURANT_MISMATCH` | Choose an available restaurant and obtain approval before switching carts. |
+| 409 `CONSENT_REQUIRED` or `SECOND_CONSENT_REQUIRED` | Obtain the missing approval for the same valid preview. |
+| 409 `CONFIRMATION_INVALID` or `CONSENT_ALREADY_RECORDED` | Check the account, preview ID, fingerprint, amount and last approved step. |
+| 409 `CONFIRMATION_EXPIRED`, `CART_CHANGED` or `CONFIRMATION_STALE` | Preview again and obtain fresh consent. Ordinary cart edits expire the previous confirmation. `CART_CHANGED` covers drift while still pending. |
+| 409 `CONFIRMATION_REPLAYED` or `INVALID_STATE_TRANSITION` | Check order history and the current status. |
+| 422 `VALIDATION`, `EMPTY_CART`, `QUANTITY_LIMIT`, `DIET_VIOLATION` or `ALLERGEN_VIOLATION` | Correct the request or select compatible dishes. |
+| 429 `RATE_LIMITED` or 503 `DATABASE_UNAVAILABLE` | Wait for the rate limit window or check database readiness. |
 
 ---
 
@@ -602,7 +684,7 @@ To clear authorization in Swagger UI, click **Authorize**, click **Logout**, and
 - **Atomic Updates, Row Locking & Timestamps:** Profile updates run in a single service-owned transaction with `SELECT ... FOR UPDATE` on `user_profiles`, diffed allergen synchronization, full rollback on failure, and database-side monotonic `updated_at` advancement assigned before allergen DML so premature autoflush cannot regress timestamps. Empty `{}` and identical updates preserve `updated_at`.
 - **Rate Limiting:** Per-IP in-memory sliding-window limiter (`5/min` on `/api/auth/register`, `10/min` on `/api/auth/login`) with bounded key capacity (`429 RATE_LIMITED`).
 - **Database Transaction Handling:** Registration fails fast if `JWT_SECRET` is invalid/missing before writing to the database, and rolls back `users`, `user_profiles`, and `user_allergens` atomically on failure. Duplicate case-insensitive usernames (`uq_users_username_lower`) return `409 CONFLICT`.
-- **Structured Error Responses:** All errors map to `{"error": {"code": ..., "message": ..., "details": ...}}` with sanitized, redacted details; internal defects return a generic `500 INTERNAL_ERROR` without stack traces.
+- **Structured errors** use [redacted details](#error-handling). Internal defects return a generic `500 INTERNAL_ERROR` without stack traces.
 - **Secret Redaction:** Application-managed loggers (`twiggy_genie`, `uvicorn.error`, `uvicorn.access`, `sqlalchemy.engine*`, `sqlalchemy.pool*`) and handlers registered through `configure_logging()` / `register_logging_handler()` redact database URLs, passwords, Argon2id hashes, authorization headers, access-log query strings, compact JWTs (including non-`eyJ` headers), and exception tracebacks. Handlers installed outside application control are left unmodified.
 - **Database Test Isolation:** `backend/app/db/validation.py` validates target URLs with both `urlparse` and SQLAlchemy `make_url()`, restricting mutating tests exclusively to `twiggy_genie_m12_test` on `localhost`/`127.0.0.1:5433`.
 
@@ -613,6 +695,8 @@ To clear authorization in Swagger UI, click **Authorize**, click **Logout**, and
 > **Warning:** `backend/tests/test_db_schema.py` executes Alembic `downgrade base` and `upgrade head` round-trips, and mutating suites delete and recreate test rows. **Never** point `TEST_DATABASE_URL` at the main `twiggy_genie` database. Tests enforce `APPROVED_TEST_DB = "twiggy_genie_m12_test"` and will refuse to run against any other database.
 
 ### 1. Create the disposable test database
+
+Run this once if the test database does not exist. Use only `twiggy_genie_m12_test` for automated test mutations. The main development database `twiggy_genie` must never be a test target.
 
 ```powershell
 docker exec twiggy-genie-pg psql -U twiggy_user -d twiggy_genie -c "CREATE DATABASE twiggy_genie_m12_test;"
@@ -630,7 +714,7 @@ $env:TEST_DATABASE_URL = python -c "import sys; sys.path.insert(0, 'backend'); f
 
 > **Important:** Standalone Alembic (`backend/alembic/env.py`) loads `DATABASE_URL` from `.env` or the process environment. Setting `TEST_DATABASE_URL` alone does **not** redirect standalone `python -m alembic upgrade head` commands—do not rely on `TEST_DATABASE_URL` with standalone Alembic.
 
-Instead, `TestDatabaseFoundation` (`tests.test_db_schema`) validates `TEST_DATABASE_URL` against `APPROVED_TEST_DB` (`twiggy_genie_m12_test`), verifies `SELECT current_database() == 'twiggy_genie_m12_test'`, redirects `DATABASE_URL` in-process, and runs `alembic upgrade head` automatically. The remaining suites (`tests.test_api_foundation`, `tests.test_seed`, `tests.test_auth`, and `tests.test_profile`) do not run migrations and expect the schema to already exist in `twiggy_genie_m12_test`.
+Instead, `TestDatabaseFoundation` (`tests.test_db_schema`) validates `TEST_DATABASE_URL` against `APPROVED_TEST_DB` (`twiggy_genie_m12_test`), verifies `SELECT current_database() == 'twiggy_genie_m12_test'`, redirects `DATABASE_URL` in-process, and runs `alembic upgrade head` automatically. The remaining integration suites expect that schema to exist. Keep the [original dataset](#dataset-prerequisite) available for catalog fixtures.
 
 From the **repository root** (`twiggy-genie/`) with `.venv` activated and `$env:TEST_DATABASE_URL` set, run the schema suite first and confirm it succeeds before running the remaining suites:
 
@@ -645,7 +729,7 @@ try {
         throw "Schema initialization/tests failed; aborting remaining suites."
     }
 
-    # Step 5: Run remaining individual suites
+    # Optional individual checks once the schema is ready
     python -m unittest tests.test_api_foundation -v
     if ($LASTEXITCODE -ne 0) { throw "API foundation tests failed." }
     python -m unittest tests.test_seed -v
@@ -661,7 +745,7 @@ try {
 
 ### 4. Run the complete regression suite
 
-Once `twiggy_genie_m12_test` has been initialized by step 3, you can run all five test modules together from the repository root (note that `unittest discover` runs modules alphabetically, so a brand-new empty test database must run `tests.test_db_schema` first):
+Run discovery across all 14 modules after step 3. Discovery orders modules alphabetically, so an empty database needs the schema suite first.
 
 ```powershell
 Push-Location backend
@@ -673,29 +757,61 @@ try {
 }
 ```
 
-### Reported Regression Results (M2.3 Verification)
-Prior to this documentation update, the M2.3 verification run reported **49 automated tests**:
-- **9** database foundation tests (`test_db_schema.py` — M1.2)
-- **9** API foundation tests (`test_api_foundation.py` — M1.3)
-- **8** dataset and seed tests (`test_seed.py` — M2.1)
-- **13** authentication and security tests (`test_auth.py` — M2.2)
-- **10** user profile and authorization tests (`test_profile.py` — M2.3)
+For a focused check of the 30 order methods after schema initialization, run the following from the repository root with the same isolated test environment.
 
-Reported suite outcomes:
-- Standard regression run 1: **49/49 passed**
-- Standard regression run 2: **49/49 passed**
-- Alternate-order regression (`test_db_schema` before `test_auth` in the same interpreter): **49/49 passed**
-- `python -m pip check`: **passed** (`No broken requirements found.`)
+```powershell
+Push-Location backend
+try {
+    python -m unittest tests.test_order_service tests.test_order_tracking tests.test_orders -v
+    if ($LASTEXITCODE -ne 0) { throw "Order checks failed." }
+} finally {
+    Pop-Location
+}
+```
 
-Coverage spans authentication and authorization, cross-user profile isolation, strict request validation boundaries, mid-transaction rollback, concurrent profile updates with lock contention, monotonic timestamp ordering, logging confidentiality, and database migration isolation.
+### Automated test inventory
 
-*(These counts reflect the previously recorded M2.3 verification results; tests were not re-executed during this README update.)*
+Static inspection of [backend/tests](backend/tests/) found **125 test methods across 14 modules**. Counts refer to `unittest` methods, excluding individual subtests.
+
+| Module | Methods | Coverage |
+| --- | ---: | --- |
+| `test_db_schema.py` | 9 | Schema, migration round trips and constraints |
+| `test_api_foundation.py` | 9 | Lifecycle, health, CORS, errors and logging |
+| `test_seed.py` | 8 | Validation, target safety and transactional seeding |
+| `test_auth.py` | 13 | Registration, JWTs and rate limits |
+| `test_profile.py` | 10 | Ownership, strict updates and concurrency |
+| `test_restaurant_service.py` | 9 | Availability, ETA and discovery |
+| `test_restaurants.py` | 8 | Discovery and detail HTTP contracts |
+| `test_menu_service.py` | 5 | Dietary and allergen filtering |
+| `test_menus.py` | 4 | Menu HTTP contracts |
+| `test_cart_service.py` | 10 | Locks, snapshots and restaurant switching |
+| `test_cart.py` | 10 | Cart ownership, validation and HTTP concurrency |
+| `test_order_service.py` | 17 | Preview, consent, expiry, rollback and placement races |
+| `test_order_tracking.py` | 5 | Transitions, timeline and cancellation |
+| `test_orders.py` | 8 | Order HTTP flows, threshold boundaries and OpenAPI inventory |
+| **Total** | **125** | **14 modules** |
+
+### Previously reported verification
+
+These are historical execution results. This documentation update checked the source inventory only and did not rerun any suite or dependency checks.
+
+| Check | Reported result |
+| --- | --- |
+| Full regression run 1 | 125/125 passed |
+| Full regression run 2 | 125/125 passed |
+| Alternate-order regression | 125/125 passed |
+| Independent focused order verification | 30/30 passed |
+| `python -m pip check` | Passed |
+
+The earlier M2.3 checkpoint covered 49 methods in the first five modules. Both standard runs and its alternate-order run passed 49/49.
 
 ---
 
 ## Live Verification Status
 
-Local end-to-end verification has been completed against the running FastAPI server and PostgreSQL 16 instance (no personal user details or credentials are included here):
+The previous local verification reported **10/10 live order checks, including login**. This aggregate does not establish live order placement against `twiggy_genie`. The automated tests cover placement and rollback on the isolated test database. No live requests were made for this documentation update.
+
+Earlier manual checks covered the following behavior.
 
 - Application health (`GET /api/health`) and database health (`GET /api/health/db`)
 - Account registration (`POST /api/auth/register`) and Argon2id password storage
@@ -710,7 +826,7 @@ Local end-to-end verification has been completed against the running FastAPI ser
 
 Public cloud deployment and dedicated demo user credentials are **pending**.
 
-To test locally after starting the FastAPI server, open Swagger UI at `http://127.0.0.1:8001/docs` and create a local user via `POST /api/auth/register`, then obtain a bearer token via `POST /api/auth/login`.
+Use the [Swagger evaluator walkthrough](#swagger-evaluator-walkthrough) with a fresh local account.
 
 ---
 
@@ -719,7 +835,7 @@ To test locally after starting the FastAPI server, open Swagger UI at `http://12
 Detailed design documents live in `docs/`:
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System boundaries, component interactions, and deployment shape
-- [docs/API_DESIGN.md](docs/API_DESIGN.md) — REST and SSE endpoint contracts and error taxonomy
+- [docs/API_DESIGN.md](docs/API_DESIGN.md) — Implemented REST contracts, error taxonomy and planned SSE interface
 - [docs/DATABASE_DESIGN.md](docs/DATABASE_DESIGN.md) — PostgreSQL 16 schema, constraints, enums, and indexing
 - [docs/MCP_DESIGN.md](docs/MCP_DESIGN.md) — Streamable HTTP `/mcp` server and 8-tool specification
 - [docs/AGENT_DESIGN.md](docs/AGENT_DESIGN.md) — Genie agent loop, confirmation policies, and prompt-injection defenses
@@ -728,7 +844,9 @@ Detailed design documents live in `docs/`:
 
 ---
 
-## AI Usage Log (Day 1)
+## AI Usage Log
+
+### Day 1 — Foundation, authentication and profiles
 
 | Tool | Role in Development |
 | --- | --- |
@@ -736,7 +854,7 @@ Detailed design documents live in `docs/`:
 | **Antigravity** | Implementation assistance, test creation, debugging, and corrective implementation |
 | **Codex** | Independent source review, security and correctness audits, and regression review |
 
-### Validation & Corrective Process
+#### Validation and corrective process
 Development followed an iterative cycle combining AI-assisted implementation, independent source audits, corrective implementation, isolated PostgreSQL regression testing against `twiggy_genie_m12_test`, and manual live API verification. AI suggestions were evaluated against approved architecture contracts, source inspection, automated test evidence, and live endpoint checks. Concrete Day 1 issues identified and corrected through this process include:
 - **Database isolation:** Enforcing dual URL parsing (`urlparse` + SQLAlchemy `make_url`) to guarantee mutating tests target only `twiggy_genie_m12_test`.
 - **Migration ordering & Alembic logging isolation:** Ensuring clean `downgrade base` / `upgrade head` round-trips without schema drift, and guarding `fileConfig` via `configure_logger` so programmatic migrations do not disable application or Uvicorn loggers.
@@ -747,22 +865,26 @@ Development followed an iterative cycle combining AI-assisted implementation, in
 - **Premature autoflush & timestamp ordering:** Moving monotonic `GREATEST(clock_timestamp(), updated_at + INTERVAL '1 microsecond')` assignment before allergen `DELETE` DML so SQLAlchemy autoflush cannot regress `updated_at`.
 - **Logging redaction:** Extending `AccessQuerySanitizingFilter` and `SecretRedactionFilter` to cover descendant loggers, late-registered handlers, access-log exceptions/tracebacks, and non-`eyJ` compact JWT headers.
 
+### Day 2 — Discovery, cart and order placement
+
+ChatGPT supported planning and review discussions. Antigravity assisted with restaurant discovery, IST availability, ETA, dietary compatibility, menu browsing, cart management, preview, explicit consent and atomic placement. Codex provided independent source reviews. Corrective work and testing covered concurrent writes, rollback and deterministic order centroids, which use decimal aggregation before conversion to floating point.
+
+### Day 3 — Order lifecycle and handover
+
+Work continued on order history, tracking, cancellation and REST integration, including an IST import correction. Regression testing and manual API verification informed the handover from Antigravity to Codex. Codex reviewed the implementation, checked the route and test inventories against source, and synchronized the M1–M4 documentation. Human verification included checking live API behavior and reviewing the reported results.
+
 ---
 
 ## Current Limitations and Roadmap
 
-### Current Limitations
-- Six operations across five paths (`/api/health`, `/api/health/db`, `/api/auth/register`, `/api/auth/login`, `GET /api/me`, `PATCH /api/me`) are currently exposed; catalog, cart, order, MCP, and chat endpoints are not yet implemented.
-- `address_line` is writable and persisted via registration and `PATCH /api/me`, but omitted from the returned `ProfileOut` response schema to match the approved `register` / `/api/me` response shape.
-- `docs/API_DESIGN.md` includes a 7-character example password in prose while runtime validation enforces `>= 8` characters (left as a documented non-blocking discrepancy).
-- Logging redaction applies only to application-managed loggers and handlers; third-party handlers installed outside application control are not modified.
-- `frontend/` and `eval/` directories are not yet populated.
+- Forward order transitions are internal. Automatic progression and the human-facing `consent_url` page are pending. Use the authenticated REST consent endpoint today.
+- `address_line` is persisted on registration and profile updates and omitted from `ProfileOut`. ETA falls back to a city centroid when profile coordinates are absent.
+- Authentication rate limits are in memory per process. Log redaction covers application-managed loggers and handlers.
+- Planned evaluation must handle missing catalog matches for intents 5, 6, 15 and 29. See the [implementation plan](docs/IMPLEMENTATION_PLAN.md) for the original expectations and integration constraints.
 
-### Remaining Roadmap
-- **M2 (remaining):** Restaurant discovery, menu browsing, and deterministic dietary, allergen, and IST availability filtering.
-- **M3:** Cart management, row locking, restaurant-switch guard, and dietary/allergen/hours validators.
-- **M4:** Order preview, two-step backend consent (`> ₹2,000`), guarded order placement, ETA calculation, and lifecycle transitions.
-- **M5:** Streamable HTTP `/mcp` server exposing the 8 typed tools.
-- **M6:** Genie conversational AI agent and `/api/chat` SSE streaming.
-- **M7:** React + Vite frontend.
-- **M8:** Automated 40-intent evaluation harness and public deployment.
+| Planned milestone | Deliverable |
+| --- | --- |
+| M5 | Eight authenticated tools over Streamable HTTP at `/mcp` |
+| M6 | Genie agent with bounded tool calling, persisted history and `POST /api/chat` SSE |
+| M7 | React + Vite web client with a live cart, explicit approval UI and tracking |
+| M8 | Evaluation of all 40 intents, deployment and competition submission |
