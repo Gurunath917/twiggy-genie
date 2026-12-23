@@ -61,7 +61,7 @@ from app.schemas.order import (
     OrderPreviewRestaurantOut,
 )
 from app.schemas.profile import PG_INT32_MAX
-from app.services.availability import is_restaurant_open, resolve_ist_now
+from app.services.availability import IST, is_restaurant_open, resolve_ist_now
 from app.services.compatibility import evaluate_dish_violations
 from app.services.eta import resolve_restaurant_eta
 

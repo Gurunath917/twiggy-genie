@@ -1073,7 +1073,7 @@ class TestCartRestEndpoints(unittest.TestCase):
 
         schema = self.app.openapi()
         paths = schema["paths"]
-        self.assertEqual(len(paths), 11)
+        self.assertEqual(len(paths), 16)
         ops = sorted(
             f"{m.upper()} {p}"
             for p, item in paths.items()
@@ -1089,6 +1089,8 @@ class TestCartRestEndpoints(unittest.TestCase):
                 "GET /api/health",
                 "GET /api/health/db",
                 "GET /api/me",
+                "GET /api/orders",
+                "GET /api/orders/{id}",
                 "GET /api/restaurants",
                 "GET /api/restaurants/{id}",
                 "GET /api/restaurants/{id}/menu",
@@ -1097,6 +1099,10 @@ class TestCartRestEndpoints(unittest.TestCase):
                 "POST /api/auth/login",
                 "POST /api/auth/register",
                 "POST /api/cart/items",
+                "POST /api/orders",
+                "POST /api/orders/confirmations/{confirmation_id}/consent",
+                "POST /api/orders/preview",
+                "POST /api/orders/{id}/cancel",
             ],
         )
         for path, method, expected_status in (
