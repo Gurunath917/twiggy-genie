@@ -36,7 +36,10 @@ BASE_URL = "http://127.0.0.1:8002"
 URL = BASE_URL + "/mcp"
 ACCEPT = "application/json, text/event-stream"
 VERSION = "2025-11-25"
-TOOLS = ("search_restaurants", "get_menu", "add_to_cart", "view_cart")
+TOOLS = (
+    "search_restaurants", "get_menu", "add_to_cart", "view_cart",
+    "preview_order", "place_order", "track_order", "cancel_order",
+)
 LIST = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
 READY = {"jsonrpc": "2.0", "method": "notifications/initialized"}
 

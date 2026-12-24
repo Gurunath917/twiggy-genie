@@ -19,7 +19,8 @@ if str(BACKEND_DIR) not in sys.path:
 from app.db.session import get_engine, get_session_factory  # noqa: E402
 from app.models import (  # noqa: E402
     Allergen, Cart, CartItem, ConfirmationStatusEnum, DietEnum, Dish, DishAllergen,
-    EtaSourceEnum, Order, OrderConfirmation, Restaurant, UserAllergen, UserProfile, VegTypeEnum,
+    EtaSourceEnum, Order, OrderConfirmation, OrderEvent, OrderItem, Restaurant,
+    UserAllergen, UserProfile, VegTypeEnum,
 )
 from app.services.availability import IST  # noqa: E402
 from app.services.seed_service import seed_catalog, validate_dataset  # noqa: E402
@@ -29,7 +30,7 @@ from tests.test_mcp_foundation import MCPTestCase, TOOLS, bearer, message, verif
 NOON = datetime(2026, 1, 10, 12, tzinfo=IST)
 
 
-class TestMCPTools(MCPTestCase):
+class MCPCommerceCase(MCPTestCase):
     """Run real SDK clients against the authenticated ASGI route and disposable PostgreSQL."""
 
     @classmethod
@@ -91,6 +92,11 @@ class TestMCPTools(MCPTestCase):
 
     async def remove_users(self):
         async with self.database() as session:
+            # Break the consumed-confirmation FK cycle before deleting owned orders.
+            await session.execute(update(OrderConfirmation).where(
+                OrderConfirmation.user_id.in_(self.users)
+            ).values(order_id=None))
+            await session.execute(delete(Order).where(Order.user_id.in_(self.users)))
             await session.execute(delete(OrderConfirmation).where(OrderConfirmation.user_id.in_(self.users)))
             await session.execute(delete(Cart).where(Cart.user_id.in_(self.users)))
         await super().remove_users()
@@ -108,10 +114,12 @@ class TestMCPTools(MCPTestCase):
         """Read all owned rows, including timestamps, outside the tool's session."""
         async with self.database() as session:
             state = {}
-            for model in (UserProfile, UserAllergen, Cart, CartItem, OrderConfirmation, Order):
+            for model in (UserProfile, UserAllergen, Cart, CartItem, OrderConfirmation, Order, OrderItem, OrderEvent):
                 table = model.__table__
                 if model is CartItem:
                     predicate = CartItem.cart_id.in_(select(Cart.id).where(Cart.user_id.in_(self.users)))
+                elif model in (OrderItem, OrderEvent):
+                    predicate = model.order_id.in_(select(Order.id).where(Order.user_id.in_(self.users)))
                 else:
                     predicate = model.user_id.in_(self.users)
                 rows = await session.execute(table.select().where(predicate).order_by(*table.primary_key))
@@ -145,6 +153,8 @@ class TestMCPTools(MCPTestCase):
             return payload["error"]["details"]
         return payload
 
+
+class TestMCPTools(MCPCommerceCase):
     async def test_manifest_schemas_and_annotations(self):
         expected = {
             "search_restaurants": ("city cuisine name_query open_only veg_safe max_price_band", [], "restaurants"),
@@ -152,6 +162,12 @@ class TestMCPTools(MCPTestCase):
                          ["restaurant_id"], "restaurant dishes"),
             "add_to_cart": ("dish_id quantity budget confirm_switch", ["dish_id"], "restaurant items subtotal warnings version"),
             "view_cart": ("budget", [], "restaurant items subtotal warnings version"),
+            "preview_order": ("budget", [], "confirmation_id order_fingerprint consent_url expires_at "
+                              "expires_in_seconds total_amount eta_minutes eta_source eta_is_estimated "
+                              "items requires_second_confirmation warnings"),
+            "place_order": ("confirmation_id", ["confirmation_id"], "order"),
+            "track_order": ("order_id", ["order_id"], "order events"),
+            "cancel_order": ("order_id reason", ["order_id"], "order"),
         }
         async with self.running():
             for mode in ("legacy", "auto"):
@@ -167,15 +183,22 @@ class TestMCPTools(MCPTestCase):
                         self.assertCountEqual(tool.input_schema["properties"], inputs.split())
                         self.assertEqual(tool.input_schema.get("required", []), required)
                         self.assertCountEqual(tool.output_schema["properties"], outputs.split())
-                        self.assertEqual(tool.annotations.read_only_hint, tool.name != "add_to_cart")
-                        self.assertEqual(tool.annotations.destructive_hint, tool.name == "add_to_cart")
-                        self.assertEqual(tool.annotations.idempotent_hint, tool.name != "add_to_cart")
+                        writes = tool.name in {"add_to_cart", "preview_order", "place_order", "cancel_order"}
+                        self.assertIs(tool.annotations.read_only_hint, not writes)
+                        self.assertIs(tool.annotations.destructive_hint, writes)
+                        self.assertIs(tool.annotations.idempotent_hint, tool.name not in {"add_to_cart", "preview_order"})
                     schemas = {t.name: t.input_schema["properties"] for t in tools}
                     add = schemas["add_to_cart"]
                     self.assertIs(add["confirm_switch"]["default"], False)
                     self.assertEqual(add["quantity"]["default"], 1)
                     self.assertEqual((add["quantity"]["minimum"], add["quantity"]["maximum"]), (1, 50))
                     self.assertIs(schemas["search_restaurants"]["open_only"]["default"], True)
+                    self.assertNotIn("record_consent", schemas)
+                    self.assertEqual(schemas["preview_order"]["budget"], schemas["view_cart"]["budget"])
+                    self.assertEqual(schemas["place_order"]["confirmation_id"]["format"], "uuid")
+                    for name in ("track_order", "cancel_order"):
+                        self.assertEqual(schemas[name]["order_id"]["format"], "uuid")
+                    self.assertEqual(schemas["cancel_order"]["reason"]["anyOf"][0]["maxLength"], 255)
 
     async def test_search_defaults_filters_order_and_eta(self):
         async with self.running(), self.sdk_client(self.token) as client:

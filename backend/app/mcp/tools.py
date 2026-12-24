@@ -1,23 +1,32 @@
 """Typed Commerce adapters for the official MCP server."""
 
+from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.tools import Tool
 from mcp_types import CallToolResult, ToolAnnotations
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, StrictInt, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.core.errors import AppError
 from app.mcp.context import run_commerce_tool, tool_error, tool_result
-from app.models.enums import AllergenEnum
-from app.schemas.cart import CartItemAddRequest, CartResponse
+from app.models.enums import AllergenEnum, EtaSourceEnum
+from app.schemas.cart import CartItemAddRequest, CartResponse, CartWarningOut
 from app.schemas.menu import MenuDetails, MenuQuery
+from app.schemas.order import (
+    OrderCancelRequest,
+    OrderCancelResponse,
+    OrderDetailResponse,
+    OrderPlaceRequest,
+    OrderPlaceResponse,
+    OrderPreviewRequest,
+)
 from app.schemas.profile import PG_INT32_MAX
 from app.schemas.restaurant import RestaurantSummaryOut
-from app.services import cart_service, menu_service, restaurant_service
+from app.services import cart_service, menu_service, order_service, restaurant_service
 
 PositiveAmount = Annotated[StrictInt, Field(gt=0, le=PG_INT32_MAX)]
 SpiceLevel = Annotated[StrictInt, Field(ge=0, le=5)]
@@ -27,6 +36,46 @@ class SearchResults(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     restaurants: list[RestaurantSummaryOut]
+
+
+def _canonical_uuid(value: object) -> UUID:
+    """Accept only the hyphenated UUID strings advertised by the wire schema."""
+    if not isinstance(value, str):
+        raise ValueError("Expected a UUID string.")
+    parsed = UUID(value)
+    if str(parsed) != value.lower():
+        raise ValueError("Expected a hyphenated UUID.")
+    return parsed
+
+
+WireUUID = Annotated[UUID, BeforeValidator(_canonical_uuid)]
+
+
+class PreviewItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    dish_id: str
+    quantity: int
+    unit_price: int
+
+
+class PreviewResult(BaseModel):
+    """Public MCP projection of the Commerce preview and its line items."""
+
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    confirmation_id: UUID
+    order_fingerprint: str
+    consent_url: str
+    expires_at: datetime
+    expires_in_seconds: int
+    total_amount: int
+    eta_minutes: int
+    eta_source: EtaSourceEnum
+    eta_is_estimated: bool
+    items: list[PreviewItem]
+    requires_second_confirmation: bool
+    warnings: list[CartWarningOut]
 
 
 async def search_restaurants(
@@ -121,6 +170,51 @@ async def view_cart(
     return await run_commerce_tool(ctx, view)
 
 
+async def preview_order(
+    ctx: Context, budget: PositiveAmount | None = None
+) -> Annotated[CallToolResult, PreviewResult]:
+    """Refresh cart prices and create a single-use preview. This replaces earlier previews and grants no consent."""
+    async def preview(user_id: UUID, session: AsyncSession) -> CallToolResult:
+        result = await order_service.preview_order(session, user_id, OrderPreviewRequest(budget=budget))
+        return tool_result(PreviewResult.model_validate(result))
+
+    return await run_commerce_tool(ctx, preview)
+
+
+async def place_order(
+    ctx: Context, confirmation_id: WireUUID
+) -> Annotated[CallToolResult, OrderPlaceResponse]:
+    """Place the previewed order once the user has recorded all required approvals via the consent URL."""
+    async def place(user_id: UUID, session: AsyncSession) -> CallToolResult:
+        request = OrderPlaceRequest(confirmation_id=confirmation_id)
+        return tool_result(await order_service.place_order(session, user_id, request))
+
+    return await run_commerce_tool(ctx, place)
+
+
+async def track_order(
+    ctx: Context, order_id: WireUUID
+) -> Annotated[CallToolResult, OrderDetailResponse]:
+    """Read the current status, totals, ETA and chronological events for an owned order."""
+    async def track(user_id: UUID, session: AsyncSession) -> CallToolResult:
+        return tool_result(await order_service.get_order_detail(session, user_id, order_id))
+
+    return await run_commerce_tool(ctx, track)
+
+
+async def cancel_order(
+    ctx: Context,
+    order_id: WireUUID,
+    reason: Annotated[str, Field(max_length=255, pattern=r"^[^\u0000]*$")] | None = None,
+) -> Annotated[CallToolResult, OrderCancelResponse]:
+    """Cancel an owned PLACED or ACCEPTED order, optionally recording a reason."""
+    async def cancel(user_id: UUID, session: AsyncSession) -> CallToolResult:
+        request = OrderCancelRequest(reason=reason)
+        return tool_result(await order_service.cancel_order(session, user_id, order_id, request))
+
+    return await run_commerce_tool(ctx, cancel)
+
+
 class CommerceTool(Tool):
     """Validate raw JSON before SDK argument preprocessing can coerce or drop inputs."""
 
@@ -140,14 +234,18 @@ class CommerceTool(Tool):
 
 def commerce_tools() -> list[Tool]:
     tools = []
-    for handler in (search_restaurants, get_menu, add_to_cart, view_cart):
-        read_only = handler is not add_to_cart
+    for handler in (
+        search_restaurants, get_menu, add_to_cart, view_cart,
+        preview_order, place_order, track_order, cancel_order,
+    ):
+        read_only = handler in (search_restaurants, get_menu, view_cart, track_order)
         tool = CommerceTool.from_function(
             handler,
             annotations=ToolAnnotations(
                 read_only_hint=read_only,
                 destructive_hint=not read_only,
-                idempotent_hint=read_only,
+                # A replayed placement or cancellation fails without further writes.
+                idempotent_hint=handler not in (add_to_cart, preview_order),
                 open_world_hint=False,
             ),
         )
