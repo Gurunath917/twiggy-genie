@@ -36,6 +36,7 @@ BASE_URL = "http://127.0.0.1:8002"
 URL = BASE_URL + "/mcp"
 ACCEPT = "application/json, text/event-stream"
 VERSION = "2025-11-25"
+TOOLS = ("search_restaurants", "get_menu", "add_to_cart", "view_cart")
 LIST = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
 READY = {"jsonrpc": "2.0", "method": "notifications/initialized"}
 
@@ -56,7 +57,7 @@ async def verify_target(session):
         raise RuntimeError("Refusing to run MCP tests outside the disposable database.")
 
 
-class TestMCPFoundation(unittest.IsolatedAsyncioTestCase):
+class MCPTestCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         test_url = validate_test_database_url(os.getenv("TEST_DATABASE_URL"))
         self.enterContext(patch.dict(os.environ, DATABASE_URL=test_url, JWT_SECRET=uuid4().hex * 2))
@@ -136,22 +137,28 @@ class TestMCPFoundation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.headers["www-authenticate"], "Bearer")
         self.assertEqual(response.json()["error"]["code"], "UNAUTHENTICATED")
 
+
+class TestMCPFoundation(MCPTestCase):
+    def assert_inventory(self, response):
+        self.assertEqual(response.status_code, 200)
+        self.assertCountEqual([t["name"] for t in message(response)["result"]["tools"]], TOOLS)
+
     async def test_exact_endpoint_handshake_discovery_and_termination(self):
         async with self.running() as http:
             self.assertEqual((await http.post("/mcp/mcp", json=LIST)).status_code, 404)
             for version in ("2025-03-26", "2025-06-18", VERSION):
                 headers = await self.initialize(http, version)
                 response = await http.post("/mcp", headers=headers, json=LIST)
-                self.assertEqual(message(response)["result"]["tools"], [])
+                self.assert_inventory(response)
                 self.assertEqual((await http.delete("/mcp", headers=headers)).status_code, 200)
                 self.assertEqual((await http.post("/mcp", headers=headers, json=LIST)).status_code, 404)
 
-    async def test_sdk_client_negotiation_and_empty_production_tools(self):
+    async def test_sdk_client_negotiation_and_production_tools(self):
         async with self.running():
             for mode, version in (("legacy", VERSION), ("auto", "2026-07-28")):
                 async with self.sdk_client(self.token, mode) as client:
                     self.assertEqual(client.protocol_version, version)
-                    self.assertEqual((await client.list_tools()).tools, [])
+                    self.assertCountEqual([t.name for t in (await client.list_tools()).tools], TOOLS)
 
     async def test_lifespan_restart_and_independent_factories(self):
         other_app = create_app()
@@ -162,7 +169,8 @@ class TestMCPFoundation(unittest.IsolatedAsyncioTestCase):
             async with self.running(other_app) as other_http:
                 self.assertIsNot(first, other_app.state.mcp.server)
                 self.assertEqual((await other_http.post("/mcp", headers=headers, json=LIST)).status_code, 404)
-                await self.initialize(other_http)
+                other_headers = await self.initialize(other_http)
+                self.assert_inventory(await other_http.post("/mcp", headers=other_headers, json=LIST))
             self.assertIsNone(other_app.state.mcp.server)
             self.assertEqual((await http.post("/mcp", headers=headers, json=LIST)).status_code, 200)
         self.assertIsNone(self.app.state.mcp.server)
@@ -170,7 +178,8 @@ class TestMCPFoundation(unittest.IsolatedAsyncioTestCase):
         async with self.running() as http:
             self.assertIsNot(first, self.app.state.mcp.server)
             self.assertEqual((await http.post("/mcp", headers=headers, json=LIST)).status_code, 404)
-            await self.initialize(http)
+            restarted = await self.initialize(http)
+            self.assert_inventory(await http.post("/mcp", headers=restarted, json=LIST))
 
     async def test_missing_invalid_expired_and_nonexistent_user(self):
         invalid = [
@@ -202,7 +211,7 @@ class TestMCPFoundation(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.json()["error"]["code"], "FORBIDDEN")
             renewed = {**headers, **bearer(self.signed_token())}
             response = await http.post("/mcp", headers=renewed, json=LIST)
-            self.assertEqual(message(response)["result"]["tools"], [])
+            self.assert_inventory(response)
             await self.remove_users()
             self.assert_unauthenticated(await http.post("/mcp", headers=renewed, json=LIST))
 

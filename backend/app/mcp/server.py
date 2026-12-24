@@ -15,6 +15,7 @@ from app.api.deps import get_current_user, get_current_user_id
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.mcp.context import database_session
+from app.mcp.tools import commerce_tools
 
 MCP_PATH = "/mcp"
 logger = logging.getLogger("twiggy_genie.mcp")
@@ -34,7 +35,7 @@ def create_server() -> MCPServer:
     sdk_logger.propagate = False
     if not any(isinstance(handler, _SDKLogHandler) for handler in sdk_logger.handlers):
         sdk_logger.addHandler(_SDKLogHandler(logging.WARNING))
-    return MCPServer(get_settings().app_name, log_level=None)
+    return MCPServer(get_settings().app_name, log_level=None, tools=commerce_tools())
 
 
 async def _authenticated_scope(scope: Scope, server: MCPServer) -> Scope:

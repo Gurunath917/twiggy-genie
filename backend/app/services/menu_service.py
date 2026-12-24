@@ -9,7 +9,14 @@ from app.core.errors import AppError
 from app.db.errors import is_db_connectivity_error
 from app.models.catalog import Dish, DishAllergen, Restaurant
 from app.models.user import UserProfile
-from app.schemas.menu import DishOut, MenuQuery, MenuResponse, MenuRestaurantOut
+from app.schemas.menu import (
+    DishOut,
+    MenuDetails,
+    MenuQuery,
+    MenuResponse,
+    MenuRestaurantDetails,
+    MenuRestaurantOut,
+)
 from app.services.availability import is_restaurant_open, resolve_ist_now
 from app.services.compatibility import (
     build_dish_compatibility_clauses,
@@ -28,6 +35,32 @@ async def get_restaurant_menu(
     params: MenuQuery | None = None,
     now: datetime | None = None,
 ) -> MenuResponse:
+    """Keep the REST summary limited to id, name and effective availability."""
+    menu = await get_menu_details(
+        session,
+        restaurant_id=restaurant_id,
+        profile=profile,
+        allergen_codes=allergen_codes,
+        params=params,
+        now=now,
+    )
+    return MenuResponse(
+        restaurant=MenuRestaurantOut(
+            id=menu.restaurant.id, name=menu.restaurant.name, is_open=menu.restaurant.is_open
+        ),
+        dishes=menu.dishes,
+    )
+
+
+async def get_menu_details(
+    session: AsyncSession,
+    *,
+    restaurant_id: str,
+    profile: UserProfile,
+    allergen_codes: set[str],
+    params: MenuQuery | None = None,
+    now: datetime | None = None,
+) -> MenuDetails:
     """Return a restaurant's filtered menu (read-only) using tighten-only profile guards.
 
     Query counts (excluding authentication):
@@ -78,6 +111,7 @@ async def get_restaurant_menu(
     rest_stmt = select(
         Restaurant.id,
         Restaurant.name,
+        Restaurant.city,
         Restaurant.is_open,
         Restaurant.open_hours,
     ).where(Restaurant.id == restaurant_id)
@@ -133,9 +167,11 @@ async def get_restaurant_menu(
     effective_open = is_restaurant_open(
         bool(rest_row.is_open), str(rest_row.open_hours), now=effective_now
     )
-    restaurant_out = MenuRestaurantOut(
+    restaurant_out = MenuRestaurantDetails(
         id=str(rest_row.id),
         name=str(rest_row.name),
+        city=str(rest_row.city),
+        open_hours=str(rest_row.open_hours),
         is_open=effective_open,
     )
     dishes_out = [
@@ -152,4 +188,4 @@ async def get_restaurant_menu(
         )
         for row in dish_rows
     ]
-    return MenuResponse(restaurant=restaurant_out, dishes=dishes_out)
+    return MenuDetails(restaurant=restaurant_out, dishes=dishes_out)

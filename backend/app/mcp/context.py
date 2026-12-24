@@ -7,6 +7,7 @@ from uuid import UUID
 import anyio
 from mcp.server.mcpserver import Context
 from mcp_types import CallToolResult, TextContent
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
 
@@ -38,23 +39,39 @@ def current_user_id(ctx: Context) -> UUID:
     raise AppError(401, "UNAUTHENTICATED", "Authentication required.")
 
 
-async def run_commerce_tool(
-    ctx: Context,
-    operation: Callable[[UUID, AsyncSession], Awaitable[CallToolResult]],
-) -> CallToolResult:
-    """Run a future tool with a fresh session and return failures as MCP tool results."""
-    try:
-        user_id = current_user_id(ctx)
-        async with database_session() as session:
-            return await operation(user_id, session)
-    except AppError as exc:
-        payload = error_payload(exc.code, exc.message, exc.details)
-    except Exception:
-        logger.error("Unexpected MCP tool failure")
-        payload = error_payload("INTERNAL_ERROR", "An unexpected internal error occurred.")
+def tool_result(value: BaseModel) -> CallToolResult:
+    """Serialize the same allowlisted fields for structured and text clients."""
+    payload = value.model_dump(mode="json")
+    return CallToolResult(
+        structured_content=payload,
+        content=[TextContent(type="text", text=json.dumps(payload))],
+    )
 
+
+def tool_error(exc: AppError) -> CallToolResult:
+    message = exc.message
+    # Unsupported city/cuisine errors can contain arbitrary caller input.
+    if exc.code == "VALIDATION" and exc.details.get("field") in ("city", "cuisine"):
+        message = f"Invalid {exc.details['field']}."
+    payload = error_payload(exc.code, message, exc.details)
     return CallToolResult(
         is_error=True,
         structured_content=payload,
         content=[TextContent(type="text", text=json.dumps(payload))],
     )
+
+
+async def run_commerce_tool(
+    ctx: Context,
+    operation: Callable[[UUID, AsyncSession], Awaitable[CallToolResult]],
+) -> CallToolResult:
+    """Run a tool with a fresh session and return failures as MCP tool results."""
+    try:
+        user_id = current_user_id(ctx)
+        async with database_session() as session:
+            return await operation(user_id, session)
+    except AppError as exc:
+        return tool_error(exc)
+    except Exception:
+        logger.error("Unexpected MCP tool failure")
+        return tool_error(AppError(500, "INTERNAL_ERROR", "An unexpected internal error occurred."))

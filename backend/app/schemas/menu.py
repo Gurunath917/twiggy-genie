@@ -149,3 +149,14 @@ class MenuResponse(BaseModel):
 
     restaurant: MenuRestaurantOut
     dishes: list[DishOut]
+
+
+class MenuRestaurantDetails(MenuRestaurantOut):
+    city: str
+    open_hours: str
+
+
+class MenuDetails(MenuResponse):
+    """Filtered menu with the restaurant's public location and hours for MCP."""
+
+    restaurant: MenuRestaurantDetails
