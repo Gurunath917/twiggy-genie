@@ -1,10 +1,10 @@
 # Twiggy Genie
 
-Twiggy Genie is a conversational food ordering project for **India AI Open — Round 2 (AI Engineer — Build)**. The **Commerce API (M1–M4) is implemented**. You can register, browse compatible menus, manage a cart, approve an exact order total, place the order and track or cancel it through Swagger UI.
+Twiggy Genie is a conversational food ordering project for **India AI Open — Round 2 (AI Engineer — Build)**. The **Commerce API (M1–M4) and the authenticated MCP server (M5) are implemented**. You can register, browse compatible menus, manage a cart, approve an exact order total, place the order and track or cancel it through Swagger UI or through the eight MCP tools exposed at `/mcp`.
 
-**20 REST operations · 16 paths · 125 test methods across 14 modules.** The MCP server, conversational agent, web client, evaluation harness and deployment are planned for M5–M8.
+**20 REST operations · 16 paths · 8 MCP tools at `/mcp` · 162 test methods across 17 modules.** The conversational agent, web client, evaluation harness and deployment are planned for M6–M8.
 
-Start with [local setup](#local-installation-and-setup-windows-powershell), then follow the [Swagger walkthrough](#swagger-evaluator-walkthrough). See [testing](#testing) for database isolation and previously reported results.
+Start with [local setup](#local-installation-and-setup-windows-powershell), then follow the [Swagger walkthrough](#swagger-evaluator-walkthrough) or the [MCP evaluator walkthrough](#mcp-evaluator-walkthrough). See [testing](#testing) for database isolation and previously reported results.
 
 ## Table of Contents
 
@@ -17,6 +17,7 @@ Start with [local setup](#local-installation-and-setup-windows-powershell), then
 - [Local Installation and Setup (Windows PowerShell)](#local-installation-and-setup-windows-powershell)
 - [Environment Variables](#environment-variables)
 - [Implemented API Endpoints](#implemented-api-endpoints)
+- [MCP Server](#mcp-server-m5)
 - [Shopping and Order Rules](#shopping-and-order-rules)
   - [Diet and allergens](#diet-and-allergens)
   - [Restaurant availability and ETA](#restaurant-availability-and-eta)
@@ -24,6 +25,7 @@ Start with [local setup](#local-installation-and-setup-windows-powershell), then
   - [Preview, consent and placement](#preview-consent-and-placement)
   - [Tracking and cancellation](#tracking-and-cancellation)
 - [Swagger Evaluator Walkthrough](#swagger-evaluator-walkthrough)
+- [MCP Evaluator Walkthrough](#mcp-evaluator-walkthrough)
 - [Error Handling](#error-handling)
 - [Authentication and Security](#authentication-and-security)
 - [Testing](#testing)
@@ -52,7 +54,7 @@ Start with [local setup](#local-installation-and-setup-windows-powershell), then
 | Menu browsing | Completed | Profile restrictions, additional allergen exclusions, price and spice filters (**M2**) |
 | Cart management | Completed | Owner-scoped cart, row locks, versioning, restaurant switching and confirmation invalidation (**M3**) |
 | Orders | Completed | Live repricing, explicit consent, single-use placement, history, event timeline and cancellation (**M4**) |
-| MCP server | Planned | Streamable HTTP `/mcp` server exposing 8 typed tools with bearer JWT auth (**M5**) |
+| MCP server | Completed | Streamable HTTP `/mcp` endpoint using the official `mcp==2.4.1` SDK with per-request bearer JWT auth, session ownership and exactly eight typed tools (**M5**) |
 | Conversational AI agent | Planned | Bounded tool-calling orchestrator with SSE streaming and prompt-injection defense (**M6**) |
 | Frontend | Planned | React + Vite client with chat SSE pane, live cart panel, and consent UI (**M7**) |
 | Evaluation framework | Planned | Automated 40-intent end-to-end evaluation harness (**M8**) |
@@ -62,7 +64,7 @@ Start with [local setup](#local-installation-and-setup-windows-powershell), then
 
 ## System Architecture
 
-Solid arrows show the implemented Commerce API. Dashed arrows show planned integrations. Business rules and transactions live in the [services](backend/app/services/) shared by the REST routes and future tools. See the [architecture](docs/ARCHITECTURE.md) for request flows.
+Solid arrows show the implemented Commerce API and MCP server. Dashed arrows show planned M6–M8 integrations. Business rules and transactions live in the [services](backend/app/services/) shared by the REST routes, the MCP tools and the future agent. See the [architecture](docs/ARCHITECTURE.md) for request flows.
 
 ```mermaid
 flowchart LR
@@ -74,13 +76,13 @@ flowchart LR
     Public --> Services
     Services --> DB[("PostgreSQL 16")]
     Seed["Validated dataset loader"] --> DB
+    External["External MCP client"] --> MCP["Streamable HTTP /mcp (M5)"]
+    MCP --> Tools["Eight authenticated MCP tools (M5)"]
+    Tools --> Services
     Web["Web client (M7)"] -.-> API
     Web -.-> Agent["Streaming chat (M6)"]
     Eval["Evaluation (M8)"] -.-> Agent
-    Agent -.-> Tools["Eight MCP tools (M5)"]
-    External["External client"] -.-> MCP["Streamable HTTP /mcp (M5)"]
-    MCP -.-> Tools
-    Tools -.-> Services
+    Agent -.-> Tools
 ```
 
 ---
@@ -94,14 +96,15 @@ flowchart LR
 - **Database & Migrations:** PostgreSQL 16, SQLAlchemy (async), `asyncpg`, Alembic
 - **Configuration & Validation:** Pydantic v2, `pydantic-settings`, `python-dotenv`
 - **Security:** `argon2-cffi==25.1.0` (Argon2id password hashing), `PyJWT==2.15.1` (HS256)
+- **MCP Server:** official MCP Python SDK `mcp==2.4.1` over Streamable HTTP at `/mcp`
 - **Time zones:** Python `zoneinfo` with `tzdata==2026.6` for `Asia/Kolkata`
-- **Testing:** `unittest` (`IsolatedAsyncioTestCase` / `TestCase`) with FastAPI `TestClient`
+- **Testing:** `unittest` (`IsolatedAsyncioTestCase` / `TestCase`) with FastAPI `TestClient` and real SDK MCP clients
 
 ### Planned
 
-- **AI & Tooling:** Provider-agnostic LLM client (M6), Streamable HTTP MCP server at `/mcp` (M5)
-- **Frontend:** React + Vite with SSE streaming and custom UI (M7)
-- **Evaluation:** End-to-end 40-intent behavioral and guardrail evaluation suite (M8)
+- **AI & Tooling:** Provider-agnostic LLM client for the Genie agent (**M6**)
+- **Frontend:** React + Vite with SSE streaming and custom UI (**M7**)
+- **Evaluation:** End-to-end 40-intent behavioral and guardrail evaluation suite (**M8**)
 
 ---
 
@@ -124,11 +127,12 @@ twiggy-genie/
 │   │   │   └── routes/      # health, auth, profile, restaurants, menus, cart, orders
 │   │   ├── core/            # Settings, errors, logging, rate limits, security
 │   │   ├── db/              # Async sessions, metadata and target validation
+│   │   ├── mcp/             # Streamable HTTP /mcp transport, auth scope, context and tool adapters
 │   │   ├── models/          # 14 application tables and enums
 │   │   ├── schemas/         # Auth, profile, restaurant, menu, cart and order contracts
 │   │   └── services/        # Auth, profile, seed, discovery, menu, cart, order,
 │   │                        # availability, compatibility and ETA
-│   └── tests/               # 14 unittest modules
+│   └── tests/               # 17 unittest modules
 ├── docs/                    # Seven design and planning documents
 └── scripts/
     └── seed.py
@@ -540,7 +544,36 @@ Errors return `401 UNAUTHENTICATED` (with `WWW-Authenticate: Bearer`) for missin
 
 </details>
 
+The REST surface is unchanged by the MCP integration: the OpenAPI document still lists exactly the 16 `/api` paths and 20 operations below (16 security-bearing), `/mcp` is excluded from the schema, and all error handlers, CORS behavior and health endpoints are preserved. See the next section for the mounted MCP server and [docs/MCP_DESIGN.md](docs/MCP_DESIGN.md) for the eight-tool contracts.
+
+## MCP Server (M5)
+
+The authenticated MCP server runs in the same FastAPI process as `/api`, using the official MCP Python SDK pinned at `mcp==2.4.1` over Streamable HTTP.
+
+- **Transport and endpoint:** Streamable HTTP with stateful sessions at the canonical path `/mcp` — for example `http://127.0.0.1:8001/mcp` on the configured default port, or `http://127.0.0.1:8002/mcp` when the server is started on the alternative local development port used in these examples. There is no `/mcp/mcp` path and no redirect behavior.
+- **Installation:** the SDK arrives with the backend dependencies (`python -m pip install -r backend\requirements.txt` pins `mcp==2.4.1`); no extra MCP-specific setup is needed beyond the standard [local setup](#local-installation-and-setup-windows-powershell).
+- **Protocol support:** SDK client sessions work in both supported modes — the legacy initialize handshake (verified protocol versions `2025-03-26`, `2025-06-18` and `2025-11-25`) and the modern per-request-envelope flow (`2026-07-28`, SDK client `mode="auto"` discover path). No compatibility beyond these verified flows is claimed.
+- **Authentication:** every `/mcp` HTTP request (initialize, tool calls, notifications, GET, DELETE) presents the same HS256 bearer JWT used by `/api`; validation covers signature, `iss`, `aud`, `exp` and `iat`, the UUID `sub`, and current-user existence. Session ownership binds `Mcp-Session-Id` to `sub`: a different subject receives `403 FORBIDDEN`, a replacement token for the same subject stays valid, and unknown/expired/terminated sessions receive `404`.
+- **Tool inventory (exactly eight, no placeholders or admin tools):**
+
+| Tool | Purpose | Side-effect characteristics |
+| --- | --- | --- |
+| `search_restaurants` | City/cuisine/name discovery with profile defaults, IST availability and vegetarian-safe filtering | Read-only, idempotent |
+| `get_menu` | Compatible menu browsing (also for closed restaurants) with tighten-only filters | Read-only, idempotent |
+| `add_to_cart` | Add a dish quantity to the caller's active cart, with explicit restaurant-switch approval | Mutating, destructive-flagged, not idempotent |
+| `view_cart` | Read the active cart snapshot, price snapshots and violation objects | Read-only, idempotent |
+| `preview_order` | Refresh prices and mint a single-use preview confirmation; never records consent or creates an order | Mutating (supersedes prior confirmations), not idempotent |
+| `place_order` | Place the previewed order only after the required authenticated REST consents exist | Mutating, destructive-flagged; replays rejected without further writes |
+| `track_order` | Read an owned order's status and chronological public event timeline | Read-only, idempotent |
+| `cancel_order` | Cancel an owned `PLACED` or `ACCEPTED` order, optionally recording a reason | Mutating, destructive-flagged; repeat cancellation rejected |
+
+- **Strict arguments:** unknown or wrongly typed arguments — including `user_id`, `cart_id`, pricing or consent fields, string/boolean quantities and non-hyphenated UUIDs — are rejected with a `422 VALIDATION` tool error before any Commerce service runs, so invalid requests cannot mutate cart or order state.
+- **Consent separation:** no MCP tool can record order consent. Placement requires approvals recorded exclusively through the authenticated REST endpoint `POST /api/orders/confirmations/{confirmation_id}/consent` (a separate second step whenever the total exceeds ₹2,000). The `consent_url` returned by `preview_order` addresses the planned authenticated confirmation page; until that page exists, use the operational REST consent endpoint as in the [MCP evaluator walkthrough](#mcp-evaluator-walkthrough).
+- **Untrusted catalog text:** restaurant descriptions are structurally excluded from every MCP tool output, keeping all eight seeded prompt-injection payloads away from any LLM consumer.
+- Contracts, strict validation, service reuse, identity/session lifecycle, error taxonomy and client-compatibility details are specified in [docs/MCP_DESIGN.md](docs/MCP_DESIGN.md).
+
 ## Shopping and Order Rules
+
 
 ### Diet and allergens
 
@@ -653,6 +686,137 @@ Use a fresh synthetic account on a local evaluation instance. The following step
 14. Use `GET /api/orders`, then `GET /api/orders/{id}` with **order.id** to inspect the timeline.
 15. While eligible, call `POST /api/orders/{id}/cancel` with `{"reason":"Local walkthrough"}`. Fetch detail again to see `CANCELLED`. Select **Authorize → Logout** to clear authorization.
 
+## MCP Evaluator Walkthrough
+
+This walkthrough reproduces the implemented MCP journey end to end against a local evaluation instance: SDK session bootstrap, tool discovery, read-only browsing, cart mutation, preview, authenticated REST consent, MCP placement, tracking, eligible cancellation and session termination. Run it only on a disposable local evaluation database and account; every step below writes account, cart and order rows.
+
+Prerequisites: complete [local setup](#local-installation-and-setup-windows-powershell) steps 1–6 so PostgreSQL is reachable, migrations are applied, the dataset is seeded and the backend is running (default port `8001`; the examples use the alternative development port `8002`, i.e. `http://127.0.0.1:8002/mcp`). The scripts read the password with `getpass` at runtime and never print tokens, credentials or database details.
+
+### Read-only SDK example
+
+This script registers/logs in, then uses only the read-only tools (`search_restaurants`, `get_menu`, `view_cart`). It mutates no cart or order state.
+
+```python
+import asyncio
+import getpass
+
+import httpx2 as httpx
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
+
+BASE = "http://127.0.0.1:8002"
+
+
+async def main() -> None:
+    username = input("Username: ").strip()
+    password = getpass.getpass("Password: ")
+    async with httpx.AsyncClient(base_url=BASE) as http:
+        await http.post("/api/auth/register", json={
+            "username": username, "password": password, "diet": "veg",
+            "allergens": ["peanut"], "city": "Bengaluru", "budget": 350,
+        })
+        token = (await http.post("/api/auth/login", json={
+            "username": username, "password": password,
+        })).json()["token"]
+
+    async with httpx.AsyncClient(base_url=BASE, headers={"Authorization": f"Bearer {token}"}) as http:
+        transport = streamable_http_client(BASE + "/mcp", http_client=http)
+        async with Client(transport, read_timeout_seconds=5) as client:
+            names = [t.name for t in (await client.list_tools()).tools]
+            print("tools:", names)
+            restaurants = (await client.call_tool(
+                "search_restaurants", {"city": "Bengaluru"}
+            )).structured_content["restaurants"]
+            menu = (await client.call_tool(
+                "get_menu", {"restaurant_id": restaurants[0]["id"]}
+            )).structured_content
+            print("menu dishes:", len(menu["dishes"]))
+            print("cart:", (await client.call_tool("view_cart", {})).structured_content["version"])
+
+
+asyncio.run(main())
+```
+
+### Full journey SDK example (mutates cart and order state)
+
+This longer script continues from login through placement, tracking and cancellation. The `preview_order` tool output supplies everything needed for approval — the confirmation UUID, 64-character fingerprint, exact total and expiry — and consent is recorded only through the authenticated REST endpoint. The `consent_url` points to the planned confirmation webpage; the REST endpoint is the operational approval path today. Exiting each `Client` context terminates that SDK session.
+
+```python
+import asyncio
+import getpass
+
+import httpx2 as httpx
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
+
+BASE = "http://127.0.0.1:8002"
+
+
+async def client_session(http):
+    transport = streamable_http_client(BASE + "/mcp", http_client=http)
+    return Client(transport, read_timeout_seconds=5)
+async def main() -> None:
+    username = input("Username: ").strip()
+    password = getpass.getpass("Password: ")
+    async with httpx.AsyncClient(base_url=BASE) as http:
+        await http.post("/api/auth/register", json={
+            "username": username, "password": password, "diet": "veg",
+            "allergens": ["peanut"], "city": "Bengaluru", "budget": 350,
+        })
+        token = (await http.post("/api/auth/login", json={
+            "username": username, "password": password,
+        })).json()["token"]
+
+    async with httpx.AsyncClient(base_url=BASE, headers={"Authorization": f"Bearer {token}"}) as http:
+        async with client_session(http) as client:
+            restaurants = (await client.call_tool(
+                "search_restaurants", {"city": "Bengaluru"}
+            )).structured_content["restaurants"]
+            menu = (await client.call_tool(
+                "get_menu", {"restaurant_id": restaurants[0]["id"]}
+            )).structured_content
+            dish = menu["dishes"][0]
+            await client.call_tool("add_to_cart", {"dish_id": dish["id"], "quantity": 2})
+            cart = (await client.call_tool("view_cart", {})).structured_content
+            preview = (await client.call_tool("preview_order", {})).structured_content
+            print("cart subtotal:", cart["subtotal"])
+
+        consent_body = {
+            "step": 1,
+            "order_fingerprint": preview["order_fingerprint"],
+            "total_amount": preview["total_amount"],
+        }
+        consent_url = f"/api/orders/confirmations/{preview['confirmation_id']}/consent"
+        first = await http.post(consent_url, json=consent_body)
+        first.raise_for_status()
+        if preview["requires_second_confirmation"]:
+            second = await http.post(consent_url, json={**consent_body, "step": 2})
+            second.raise_for_status()
+
+        async with client_session(http) as client:
+            placed = (await client.call_tool(
+                "place_order", {"confirmation_id": preview["confirmation_id"]}
+            )).structured_content["order"]
+            tracked = (await client.call_tool(
+                "track_order", {"order_id": placed["id"]}
+            )).structured_content
+            print("status:", tracked["order"]["status"], "| events:", len(tracked["events"]))
+            cancelled = (await client.call_tool(
+                "cancel_order", {"order_id": placed["id"], "reason": "Evaluator walkthrough"}
+            )).structured_content["order"]
+            print("final status:", cancelled["status"], "| total:", cancelled["total_amount"])
+
+
+asyncio.run(main())
+```
+
+Notes:
+
+- The pinned SDK (`mcp==2.4.1`) vendors its HTTP stack as the `httpx2` distribution, which is why the scripts import `httpx2`; the same client also performs the REST registration/login/consent calls. Both SDK client modes work against this endpoint (`Client(..., mode="legacy")` and the default modern mode).
+- Totals up to and including ₹2,000 need one consent step; any total above ₹2,000 additionally requires the separate second step shown above.
+- Cancellation is only possible while the order is `PLACED` or `ACCEPTED`; later statuses return `INVALID_STATE_TRANSITION`.
+- Keep the printed output limited to the safe summaries shown; tokens, passwords and database details are never printed.
+
 ## Error Handling
 
 Errors use a consistent JSON envelope. For example, placement before step 1 returns HTTP 409.
@@ -673,6 +837,8 @@ Errors use a consistent JSON envelope. For example, placement before step 1 retu
 | 422 `VALIDATION`, `EMPTY_CART`, `QUANTITY_LIMIT`, `DIET_VIOLATION` or `ALLERGEN_VIOLATION` | Correct the request or select compatible dishes. |
 | 429 `RATE_LIMITED` or 503 `DATABASE_UNAVAILABLE` | Wait for the rate limit window or check database readiness. |
 
+MCP tool failures reuse this envelope verbatim inside a structured tool error (`{code, message, details}`), including `EMPTY_CART`, `QUANTITY_LIMIT`, `DIET_VIOLATION`, `ALLERGEN_VIOLATION`, the confirmation codes above and `ORDER_NOT_FOUND`. Transport- and protocol-level MCP errors stay separate: HTTP `401 UNAUTHENTICATED`, `403 FORBIDDEN` (session ownership), `404` (unknown/expired session), `405`/`406`/`413`/`421` and the JSON-RPC parse/request/method codes documented in [docs/MCP_DESIGN.md](docs/MCP_DESIGN.md).
+
 ---
 
 ## Authentication and Security
@@ -680,6 +846,10 @@ Errors use a consistent JSON envelope. For example, placement before step 1 retu
 - **Password Hashing:** `argon2-cffi` (`PasswordHasher` Argon2id), offloaded from the async event loop via `asyncio.to_thread`. Unknown-username logins execute a dummy Argon2id verification to reduce timing differences.
 - **JWT Validation:** HS256-only (`PyJWT`) with mandatory `sub`, `iss`, `aud`, and `exp` claims, UUID `sub` parsing, integer UTC epoch-second `iat` validation, and strict future-timestamp rejection. Invalid or malformed tokens return controlled HTTP `401` (`UNAUTHENTICATED`) responses.
 - **Reusable Bearer Dependencies & Isolation:** `backend/app/api/deps.py` provides `HTTPBearer(auto_error=False)` dependencies (`get_current_user_id`, `get_current_user`) returning controlled `401` responses with `WWW-Authenticate: Bearer`. Account identity is derived solely from the verified JWT `sub`; cross-user access or identity spoofing is prevented.
+- **MCP Transport Authentication (M5):** every `/mcp` HTTP request reuses the same JWT validation and current-user existence check as `/api`. Sessions are bound to `sub`: another user's valid token receives `403 FORBIDDEN`, replacement tokens for the same subject stay valid, and unknown, expired or terminated sessions answer `404`. Each tool call resolves identity from request-scoped state and opens its own database session, so concurrent users and protocol modes stay isolated. The bearer token is stripped from the ASGI scope before SDK dispatch, and strict argument validation rejects unknown or wrongly typed tool arguments (including `user_id`, cart, pricing or consent fields) before any service executes.
+- **Server-Controlled Pricing and Transactional Writes:** prices, subtotals, preview totals and order totals are always computed server-side from live catalog rows; no tool or REST input can supply them. Cart mutations, previews and placement each run in one service-owned transaction that rolls back atomically on failure (covered by failure-injection tests), with single-use, owner-bound, TTL-enforced confirmations.
+- **Untrusted Catalog Text at the MCP Boundary:** restaurant `description` fields are structurally excluded from all eight tool outputs, so the seeded prompt-injection payloads cannot reach an LLM through tool results. MCP error details expose only recognized field names and redacted messages.
+- **Consent Separation:** no MCP tool records order consent. Approvals exist only as backend-verified rows written by the authenticated REST consent endpoint (one step up to and including ₹2,000; a separate second step above it), and `place_order` refuses to run without them.
 - **Consistent Retrieval & Strict Partial Updates:** `GET /api/me` loads `User`, `UserProfile`, and `UserAllergen` in a single SQL snapshot (`joinedload`) without exclusive locks. `PATCH /api/me` enforces strict Pydantic v2 validation (`extra="forbid"`, strict numeric checks, non-nullable OpenAPI consistency for `diet`/`city`/`allergens`, and embedded U+0000 NUL rejection in `address_line` on both registration and profile updates).
 - **Atomic Updates, Row Locking & Timestamps:** Profile updates run in a single service-owned transaction with `SELECT ... FOR UPDATE` on `user_profiles`, diffed allergen synchronization, full rollback on failure, and database-side monotonic `updated_at` advancement assigned before allergen DML so premature autoflush cannot regress timestamps. Empty `{}` and identical updates preserve `updated_at`.
 - **Rate Limiting:** Per-IP in-memory sliding-window limiter (`5/min` on `/api/auth/register`, `10/min` on `/api/auth/login`) with bounded key capacity (`429 RATE_LIMITED`).
@@ -745,7 +915,7 @@ try {
 
 ### 4. Run the complete regression suite
 
-Run discovery across all 14 modules after step 3. Discovery orders modules alphabetically, so an empty database needs the schema suite first.
+Run discovery across all 17 modules after step 3. Discovery orders modules alphabetically, so an empty database needs the schema suite first. The three MCP modules are database-backed like the catalog suites: `test_mcp_tools.py` seeds the disposable catalog itself and also requires the raw dataset, while `test_mcp_foundation.py` needs only the schema.
 
 ```powershell
 Push-Location backend
@@ -771,7 +941,7 @@ try {
 
 ### Automated test inventory
 
-Static inspection of [backend/tests](backend/tests/) found **125 test methods across 14 modules**. Counts refer to `unittest` methods, excluding individual subtests.
+Static inspection of [backend/tests](backend/tests/) found **162 test methods across 17 modules** — 125 Commerce API methods plus 37 MCP methods. Counts refer to `unittest` methods, excluding individual subtests.
 
 | Module | Methods | Coverage |
 | --- | ---: | --- |
@@ -789,7 +959,10 @@ Static inspection of [backend/tests](backend/tests/) found **125 test methods ac
 | `test_order_service.py` | 17 | Preview, consent, expiry, rollback and placement races |
 | `test_order_tracking.py` | 5 | Transitions, timeline and cancellation |
 | `test_orders.py` | 8 | Order HTTP flows, threshold boundaries and OpenAPI inventory |
-| **Total** | **125** | **14 modules** |
+| `test_mcp_foundation.py` | 11 | `/mcp` transport, JWT and session ownership, lifecycle, isolation and CORS |
+| `test_mcp_tools.py` | 15 | Eight-tool manifest/schemas, discovery, menus, cart mutation and rollback |
+| `test_mcp_orders.py` | 11 | Preview/consent thresholds, placement transactions, tracking and cancellation |
+| **Total** | **162** | **17 modules** |
 
 ### Previously reported verification
 
@@ -797,10 +970,14 @@ These are historical execution results. This documentation update checked the so
 
 | Check | Reported result |
 | --- | --- |
-| Full regression run 1 | 125/125 passed |
-| Full regression run 2 | 125/125 passed |
-| Alternate-order regression | 125/125 passed |
-| Independent focused order verification | 30/30 passed |
+| M5 standard full regression | 162/162 passed (248.14 s) |
+| M5 reverse-order full regression | 162/162 passed (244.66 s) |
+| Independent focused MCP verification (`test_mcp_orders` + `test_mcp_tools` + `test_mcp_foundation`) | 37/37 passed |
+| Manual live MCP verification over Streamable HTTP | 15/15 passed |
+| Cross-interface journey (MCP preview → authenticated REST consent → MCP placement/tracking/cancellation) | Completed as isolated automated integration verification in `twiggy_genie_m12_test` |
+| REST surface preserved after MCP integration | 16 paths · 20 operations · 16 authenticated operations |
+| M4-era full regression runs (three, including alternate order) | 125/125 passed each |
+| Independent focused order verification (M4 era) | 30/30 passed |
 | `python -m pip check` | Passed |
 
 The earlier M2.3 checkpoint covered 49 methods in the first five modules. Both standard runs and its alternate-order run passed 49/49.
@@ -819,6 +996,14 @@ Earlier manual checks covered the following behavior.
 - Incorrect password rejection and duplicate registration rejection
 - Authenticated profile retrieval (`GET /api/me`) and unauthenticated profile rejection (`401`)
 - Profile budget update and persistence (`PATCH /api/me`), negative budget rejection (`422`), and restoration of the original profile value
+
+M5 verification falls into three separately evidenced groups, all previously executed and none rerun for this documentation update.
+
+1. **Manual live verification (15/15 checks, local development port, main development environment):** bearer-authenticated MCP session initialization; eight-tool discovery and input/output schema inspection; read-only tool checks (`search_restaurants`, `get_menu`, `view_cart`); unknown-order handling (`ORDER_NOT_FOUND` for foreign and unknown identifiers); cart, profile and order state preservation around the checked operations; and session termination via `DELETE`. These live checks did not perform mutating order operations (placement, tracking of newly placed orders or cancellation) against the main `twiggy_genie` database.
+2. **Isolated automated integration verification (`twiggy_genie_m12_test`):** all eight MCP tool behaviors end to end, including the ₹2,000 and ₹2,001 consent boundaries (single versus double approval), cross-user session-ownership rejection (`403` for another subject's valid token), and the complete cross-interface journey of MCP preview → authenticated REST consent → MCP placement, tracking and cancellation.
+3. **Earlier transport smoke verification:** authenticated Streamable HTTP initialization, tool discovery and calls completing in both supported SDK client modes (legacy handshake and modern discover).
+
+No live requests were made for this documentation update.
 
 ---
 
@@ -875,16 +1060,46 @@ Work continued on order history, tracking, cancellation and REST integration, in
 
 ---
 
+### Day 4 — MCP server and eight tools
+
+| Tool | Role in Development |
+| --- | --- |
+| **ChatGPT** | Requirement analysis for the MCP transport choice, session/ownership semantics and milestone sequencing |
+| **Antigravity** | Early scaffolding discussions for the Streamable HTTP integration and service-reuse plan |
+| **Codex** | Primary implementation of the M5 foundation and all eight tools across three parts (foundation; discovery/cart tools; order tools), plus its own regression runs |
+| **Kiro** | Independent read-only reviews after each part, interrupted-implementation recovery and completion of Part B verification when Codex hit its usage limit |
+
+#### Validation and corrective process
+M5 proceeded in three reviewed parts, keeping the same discipline of AI-assisted implementation, independent source audits, isolated PostgreSQL regression testing against `twiggy_genie_m12_test`, and manual PowerShell-based live verification:
+
+- **SDK selection and transport integration:** adopting the official `mcp==2.4.1` pin, mounting its Streamable HTTP app at the canonical `/mcp` route inside the FastAPI lifespan, and preserving REST behavior, CORS and error handling.
+- **JWT and session ownership:** reusing the REST bearer dependencies for per-request validation, binding sessions to `sub` with the documented `403`/`404` split, and shielding database session cleanup against SDK cancellation.
+- **Independent review (Part A):** verifying transport, lifecycle, authentication and the pinned-SDK private session-owner dependency before commit.
+- **Interrupted implementation recovery:** when Codex's usage limit stopped Part B mid-run, Kiro preserved all uncommitted work, verified database isolation, and completed the focused and full verification without discarding changes.
+- **Strict MCP input validation:** overriding the SDK's argument coercion/ignoring behavior with strict typed, extra-rejecting validation so untrusted arguments cannot mutate state.
+- **Discovery, menu and cart tools:** service-layer reuse with tightened menu metadata (`city`, `open_hours`) while keeping the REST menu summary unchanged, plus transactional cart mutation and rollback injection coverage.
+- **Order tool integration:** preview, consent-gated placement, tracking and cancellation exercised by isolated automated integration tests across both SDK protocol modes, including threshold, freshness, replay, concurrency and cross-user isolation coverage.
+- **Consent verification:** isolated automated integration confirmation that no MCP tool records consent and that placement requires authenticated REST approvals, including the separate second step above ₹2,000 (₹2,001 boundary covered); the manual live pass verified read-only tool behavior and state preservation only.
+- **Regression testing:** two total complete-suite runs — one standard full regression (162/162) and one reverse-order full regression (162/162) — plus a 37/37 independent focused MCP verification and `python -m pip check`, all previously executed as recorded in [testing](#testing).
+- **Manual live verification (PowerShell):** authenticated MCP initialization, eight-tool discovery and schema inspection, read-only tool checks, unknown-order handling, cart/profile/order state preservation and session termination, using safe credential input and secret-free logs. No mutating order operations were performed against the main database.
+- **Earlier transport smoke verification:** both supported SDK protocol modes completed authenticated initialization, discovery and calls against `/mcp`.
+- **Human review and commits:** the developer reviewed each part's evidence and authored commits 22–24; this documentation update (commit 25 candidate) was also human-reviewed.
+
 ## Current Limitations and Roadmap
 
-- Forward order transitions are internal. Automatic progression and the human-facing `consent_url` page are pending. Use the authenticated REST consent endpoint today.
+- Forward order transitions are internal. Automatic progression and the human-facing `consent_url` page are pending; use the authenticated REST consent endpoint today (the MCP `place_order` flow depends on it).
+- The `consent_url` returned by `preview_order` targets the planned authenticated confirmation webpage; that frontend destination is not yet available, while the REST consent endpoint is operational.
 - `address_line` is persisted on registration and profile updates and omitted from `ProfileOut`. ETA falls back to a city centroid when profile coordinates are absent.
 - Authentication rate limits are in memory per process. Log redaction covers application-managed loggers and handlers.
+- MCP sessions are process-local (in-memory session storage), so a deployed topology must keep a single API replica or route `Mcp-Session-Id` stickily; this is a deployment requirement, not a local functional blocker.
+- The MCP transport's Host allowlist currently covers loopback spellings only; deployment must reconfigure Host/Origin validation for the public host and review browser-client origins.
+- The transport reads the pinned SDK's private session-owner mapping to honor the documented HTTP `403` ownership contract; any `mcp` SDK upgrade requires re-verification of that behavior (covered by `tests/test_mcp_foundation.py`).
 - Planned evaluation must handle missing catalog matches for intents 5, 6, 15 and 29. See the [implementation plan](docs/IMPLEMENTATION_PLAN.md) for the original expectations and integration constraints.
 
 | Planned milestone | Deliverable |
 | --- | --- |
-| M5 | Eight authenticated tools over Streamable HTTP at `/mcp` |
 | M6 | Genie agent with bounded tool calling, persisted history and `POST /api/chat` SSE |
-| M7 | React + Vite web client with a live cart, explicit approval UI and tracking |
+| M7 | React + Vite web client with a live cart, explicit approval UI (including the confirmation page behind `consent_url`) and tracking |
 | M8 | Evaluation of all 40 intents, deployment and competition submission |
+
+M5 delivered the Streamable HTTP `/mcp` server with exactly eight authenticated tools; its contracts are documented in [docs/MCP_DESIGN.md](docs/MCP_DESIGN.md).

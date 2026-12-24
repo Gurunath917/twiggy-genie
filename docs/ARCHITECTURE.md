@@ -1,8 +1,8 @@
 # Twiggy Genie — Architecture
 
-**Implemented (M1–M4).** The [Commerce API](../README.md#implemented-api-endpoints) runs as one FastAPI application with 20 HTTP operations on 16 paths. The four public operations are health, database readiness, registration and login. The other 16 use bearer JWT dependencies. PostgreSQL persists catalog, account, cart, confirmation and order state.
+**Implemented (M1–M5).** The [Commerce API](../README.md#implemented-api-endpoints) runs as one FastAPI application with 20 HTTP operations on 16 paths. The four public operations are health, database readiness, registration and login. The other 16 use bearer JWT dependencies. PostgreSQL persists catalog, account, cart, confirmation and order state. The same process also serves the authenticated MCP server ([MCP design](MCP_DESIGN.md)): Streamable HTTP at `/mcp` using the official `mcp==2.4.1` SDK, per-request bearer JWT validation, session ownership bound to the token subject, and exactly eight typed tools that reuse the Commerce services.
 
-**Planned (M5–M8).** Streamable HTTP MCP, the Genie agent and streaming chat, the React client, evaluation and public deployment remain pending. The design below preserves their requirements.
+**Planned (M6–M8).** The Genie agent and streaming chat, the React client and confirmation page, evaluation and public deployment remain pending. The design below preserves their requirements.
 
 The assignment brief and the separately supplied dataset README (`data/raw/twiggy_genie_v1/README.md`) define the requirements. See the [implementation plan](IMPLEMENTATION_PLAN.md) for milestones and known catalog mismatches.
 
@@ -56,6 +56,8 @@ Optional bonuses (explicitly deferred — NOT mandatory grading requirements; bu
 - Admin/ops endpoints (seed re-run trigger, user management).
 - Any "M7+" style extras (promotion logic, ratings capture, multi-address books).
 
+Delivery status of the mandatory items: M1–M5 implement items 1, 2, 4, 5 and 6 (FastAPI REST, remote Streamable HTTP MCP with exactly eight tools, PostgreSQL persistence via SQLAlchemy, bearer validation on both `/api` and every `/mcp` request, and the deterministic diet/allergen/city/budget/availability/ETA guards shared by both surfaces), plus items 7, 8, 9 and 10's structural half (the order state machine with cancellation, the single-use consent-gated confirmation lifecycle, and description exclusion from every MCP tool output). Item 3 (frontend), item 10's behavioral evaluation half and items 11–12 (40-intent evaluation) remain M6–M8 work.
+
 ## 3. Component architecture
 
 Solid arrows show implemented calls and data access. Dashed arrows show planned integration. The future MCP transport and chat orchestrator belong in the same FastAPI process as the REST routers.
@@ -75,31 +77,34 @@ flowchart TD
     end
     ORM --> DB[("PostgreSQL 16")]
     Seed["scripts/seed.py"] --> ORM
-    subgraph Planned["Planned integrations (M5-M8)"]
+    subgraph MCPServer["MCP server (M5, implemented)"]
+        External["External MCP client"] --> Transport["Streamable HTTP /mcp with JWT"]
+        Transport --> Identity
+        Transport --> Tools["Eight in-process tool handlers"]
+    end
+    Tools --> Services
+    subgraph Planned["Planned integrations (M6-M8)"]
         SPA["React and Vite client"] -.-> Chat["POST /api/chat with SSE"]
         Eval["Evaluation harness"] -.-> Chat
         Chat -.-> Agent["Genie orchestrator"]
         Agent -.-> LLM["LLM provider"]
-        Agent -.-> Tools["Eight in-process tool handlers"]
-        External["External MCP client"] -.-> Transport["Streamable HTTP /mcp with JWT"]
-        Transport -.-> Tools
+        Agent -.-> Tools
     end
     SPA -.-> API
-    Tools -.-> Services
 ```
 
 ### Component responsibilities
 
 - **REST routers** validate transport inputs and delegate to services. [FastAPI dependencies](../backend/app/api/deps.py) derive identity from the JWT. Profile, restaurant and menu reads can load the user and preferences together. Cart and order routes receive the verified UUID and a clean request-scoped session so services can start their own transactions.
-- **Service layer** owns business rules, transaction boundaries, user-scoped queries, availability, compatibility, ETA, cart changes, confirmation checks and the order state machine. Future MCP handlers must reuse these services. The agent will invoke the same handlers in process.
+- **Service layer** owns business rules, transaction boundaries, user-scoped queries, availability, compatibility, ETA, cart changes, confirmation checks and the order state machine. MCP tool handlers reuse these services (implemented in M5), and the future agent will invoke the same handlers in process.
+- **MCP transport and tools (M5)** expose exactly eight authenticated tools over Streamable HTTP at `/mcp`. Handlers derive identity from the per-request bearer token, exclude user identifiers from tool inputs, validate arguments strictly before dispatch, and delegate to the service layer inside their own database sessions.
 - **Persistence** uses SQLAlchemy 2.x async sessions and Alembic. PostgreSQL holds 14 application tables, including `chat_messages` reserved for M6, plus `alembic_version`.
 - **Seed loader** reads `restaurants.json` and `dishes.json`, preserves IDs, validates 120 restaurants and 3,000 dishes (25 each), and records a checksum. The dataset remains read-only.
 
 ### Planned components
 
-- **MCP server (M5)** will expose exactly eight tools over Streamable HTTP at `/mcp`. Tool handlers must derive identity from the bearer token, exclude user identifiers from tool inputs and delegate to the service layer.
 - **Agent orchestrator (M6)** will build the system prompt from a fixed template and a user profile digest, call the LLM, invoke only the eight tools in process, stream output and state changes, and enforce the clarification and approval policies.
-- **Frontend SPA (M7)** will support sign-in, registration, profile editing, streamed chat, a live cart with REST fallback, explicit approvals and order tracking. Render untrusted descriptions as escaped text.
+- **Frontend SPA (M7)** will support sign-in, registration, profile editing, streamed chat, a live cart with REST fallback, explicit approvals (including the authenticated page behind each preview's `consent_url`) and order tracking. Render untrusted descriptions as escaped text.
 - **Evaluation and deployment (M8)** will exercise all 40 intents, collect API and database evidence, and package the API, web client and database for deployment.
 
 ## 4. Request flows
@@ -122,9 +127,9 @@ flowchart TD
 3. `POST /api/orders/confirmations/{confirmation_id}/consent` records explicit approval of the fingerprint and total. Every order needs step 1. A total above ₹2,000 needs a separate step 2. Neither preview nor consent places an order.
 4. `POST /api/orders` accepts only `confirmation_id` and returns the placed order on success. Future chat messages cannot grant consent.
 
-### 4.3 Remote MCP flow (planned for M5)
+### 4.3 Remote MCP flow (implemented in M5)
 
-External MCP client opens a Streamable HTTP session to `/mcp`, sending a bearer JWT. Every HTTP request to `/mcp` validates the bearer JWT signature and `exp` and verifies `sub` matches the session-bound `user_id`; every tool call executes under that user context, so cross-user access is structurally impossible through MCP inputs. Because an MCP tool invocation or LLM-generated text can never prove human consent, `preview_order` returns `consent_url` (alongside `confirmation_id`, `order_fingerprint`, `total_amount`, `expires_at`, `requires_second_confirmation`) which opens an authenticated Twiggy confirmation page where the human user approves the exact preview via `POST /api/orders/confirmations/{confirmation_id}/consent` before `place_order` can succeed.
+An external MCP client opens a Streamable HTTP session to `/mcp`, sending a bearer JWT. Every HTTP request to `/mcp` validates the bearer JWT signature and `exp` and verifies `sub` matches the session-bound `user_id`; every tool call executes under that user context, so cross-user access is structurally impossible through MCP inputs. Because an MCP tool invocation or LLM-generated text can never prove human consent, `preview_order` returns `consent_url` (alongside `confirmation_id`, `order_fingerprint`, `total_amount`, `expires_at`, `requires_second_confirmation`) pointing to a planned authenticated confirmation page; today the human user approves the exact preview through the operational `POST /api/orders/confirmations/{confirmation_id}/consent` endpoint before `place_order` can succeed. See the [evaluator walkthrough](../README.md#mcp-evaluator-walkthrough).
 
 ### 4.4 Order placement and lifecycle
 
@@ -137,7 +142,7 @@ Internal status advancement and user cancellation enforce legal transitions and 
 | Concern | Choice | Rationale |
 | --- | --- | --- |
 | API framework | FastAPI (Python 3.12) | REST application with planned SSE and MCP integration |
-| MCP (planned) | MCP Python SDK, Streamable HTTP at `/mcp` | Typed tool schemas from Pydantic |
+| MCP | Official MCP Python SDK (`mcp==2.4.1`), Streamable HTTP at `/mcp` | Typed tool schemas from Pydantic; single-process authenticated transport |
 | ORM | SQLAlchemy 2.x (async, asyncpg) + Alembic | Required stack; migrations keep schema reviewable |
 | Validation | Pydantic v2 | REST contracts and planned MCP schemas |
 | Auth | JWT bearer (HS256 for single-service deploy), Argon2id password hashing | Simple, stateless, testable; RS256 optional bonus |
@@ -149,7 +154,7 @@ Internal status advancement and user cancellation enforce legal transitions and 
 ## 6. Cross-cutting decisions
 
 - **Currency & fees**: whole-rupee integers everywhere (dataset prices are integers); totals are sums of dish prices × quantities only. No delivery fees or taxes are added because the supplied dataset does not define them, and the `₹2,000` second-consent threshold uses the final dish subtotal (see §7.3).
-- **Planned tool identity** comes from the bearer token. Tool arguments never select a user or cart.
+- **Planned tool identity** comes from the bearer token. Tool arguments never select a user or cart. (Delivered in M5: the eight tool handlers resolve identity per request and accept no user, cart, pricing or consent arguments.)
 - **Single cart per user & restaurant switching**: one active cart per user, scoped to one restaurant at a time. Adding an item from another restaurant never silently replaces existing cart contents and returns `409 CART_RESTAURANT_MISMATCH`. Only after explicit user approval to switch does the backend atomically clear previous cart items, increment `cart_version`, invalidate any pending confirmations and associated consents (`EXPIRED`), and add the new restaurant's item under a cart row lock; if declined (or if the new item fails guardrails), the original cart remains unchanged (see §7.11).
 - **Errors** use the REST `error` object with `code`, `message` and `details`. Future MCP and agent errors must carry the same taxonomy.
 - **Configuration** uses environment settings for the database URL, JWT signing secret and confirmation lifetime (default 300 seconds). LLM settings are planned for M6.

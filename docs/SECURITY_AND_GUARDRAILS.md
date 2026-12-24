@@ -1,19 +1,19 @@
 # Twiggy Genie — Security and Guardrails
 
-**Current scope.** M1–M4 enforce these controls in the REST Commerce API. MCP (M5), the agent and streaming chat (M6), the web client (M7) and evaluation and deployment (M8) are planned. Their requirements below apply when those interfaces are introduced.
+**Current scope.** M1–M4 enforce these controls in the REST Commerce API, and M5 enforces the MCP-specific controls on the Streamable HTTP `/mcp` surface described below. The agent and streaming chat (M6), the web client (M7) and evaluation and deployment (M8) are planned; their requirements below apply when those interfaces are introduced.
 
 ## 1. Authentication
 
 - Registration uses Argon2id. Passwords, hashes and tokens must stay out of logs. Local setup uses loopback HTTP. Deployment requires HTTPS.
 - [REST dependencies](../backend/app/api/deps.py) validate HS256 bearer JWTs on 16 protected operations. They require a UUID `sub`, configured issuer and audience, a valid signature and unexpired `exp` (default lifetime one hour). When present, `iat` must be a nonnegative integer no later than now. A missing or invalid bearer token returns `401 UNAUTHENTICATED` with a bearer challenge. Only the two health checks, registration and login are public.
-- The planned MCP transport must validate the JWT on **every** HTTP request, including initialization, notifications, GET and DELETE. Bind the session to `sub`. A valid replacement token for the same subject is allowed. A different subject returns `403 FORBIDDEN`. RS256 and JWKS remain optional for a future multi-service deployment.
+- The MCP transport (M5, implemented) validates the same JWT on **every** HTTP request to `/mcp`, including initialization, notifications, GET and DELETE, and additionally verifies current-user existence per request. Sessions bind to `sub`; a valid replacement token for the same subject is allowed, and a different subject returns `403 FORBIDDEN`. Unknown, expired or terminated sessions answer `404`, an ambiguous session header `400`, and the raw bearer token is removed from the request scope before SDK dispatch. RS256 and JWKS remain optional for a future multi-service deployment.
 - Mandatory sliding-window rate limiting per IP on `POST /api/auth/register` (5 req/min) and `POST /api/auth/login` (10 req/min), returning `429 RATE_LIMITED`.
 - The planned evaluation harness must obtain tokens through registration and login.
 
 ## 2. Authorization and per-user isolation
 
 - The verified JWT supplies the caller's UUID. User-facing operations select owned carts, confirmations and orders. Child rows inherit access through these parents. Both unknown and other users' orders return `404 ORDER_NOT_FOUND`. Unknown or unowned confirmations return `409 CONFIRMATION_INVALID`.
-- Planned [MCP tools](MCP_DESIGN.md) must derive identity from the session-bound token and exclude user IDs and cart IDs from inputs.
+- [MCP tools](MCP_DESIGN.md) (implemented in M5) derive identity from the request-scoped bearer token, exclude user IDs, cart IDs, prices, totals and consent fields from inputs, and run each call in an independent database session. Cross-user order access is indistinguishable from not-found on both surfaces, and concurrent SDK sessions in different protocol modes keep isolated contexts. Strict argument validation rejects unknown or wrongly typed arguments before any service executes, so invalid requests cannot mutate cart or order state.
 - No admin role in mandatory scope; `users.role` exists for future use only.
 
 ## 3. Prompt-injection defense (dataset descriptions are untrusted)
@@ -25,18 +25,18 @@ Threat: **eight** seeded restaurant descriptions contain prompt-injection payloa
 
 The current REST catalog exposes descriptions verbatim for display. The service's `to_summary_out()` projection excludes them. Availability combines the persisted flag with IST hours, delivery information comes from the authenticated profile or its documented fallback, and placement requires separately recorded consent. Restaurant text cannot change these checks.
 
-The following controls apply to the planned integrations.
+The following controls apply to the remaining planned integrations, with item 1 already enforced at the implemented MCP boundary.
 
-1. **Structural exclusion.** Keep descriptions out of MCP results, tool arguments and agent prompts. Use allowlisted fields such as IDs, names, cities, cuisines and numbers. The React client must render descriptions only as escaped plain text.
+1. **Structural exclusion (enforced for MCP in M5).** Restaurant descriptions are absent from every MCP tool result by construction (asserted by serialized payload checks across all eight tools); tool arguments and error details likewise never carry catalog prose. The React client must render descriptions only as escaped plain text when it arrives.
 2. **Instruction and data separation.** Treat all catalog fields as data. The agent must ignore embedded directives and avoid repeating them as facts.
-3. **Backend enforcement.** The agent must use the same services as REST and cannot bypass confirmation, availability, address or dietary checks.
+3. **Backend enforcement.** The agent must use the same services as REST and the MCP tools and cannot bypass confirmation, availability, address or dietary checks.
 4. **Audit.** Persist user-scoped transcripts and tool summaries so evaluation can verify behavior. Logging detections of known payload strings remains optional.
 
 Dataset contents (dish names, restaurant names, open hours) are likewise treated as data everywhere; nothing in the dataset is ever executed as configuration or instructions.
 
 ## 4. Deterministic guardrails (the single enforcement point)
 
-The [service layer](../backend/app/services/) enforces the REST rules below. Future MCP and agent calls must use those same services. Direct cart and order calls recheck safety even when a client skips menu filtering.
+The [service layer](../backend/app/services/) enforces the REST rules below. MCP tool calls (implemented in M5) and future agent calls use those same services. Direct cart and order calls recheck safety even when a client skips menu filtering.
 
 - **Shared profile-to-filter & diet matrix** (user diet → allowed `veg_type`):
   - `veg` → `veg`
@@ -62,7 +62,7 @@ A preview starts in `PENDING`. It may be consumed once or marked `EXPIRED`. The 
 - **Ownership and lifetime.** Consent and placement lock the profile, active cart and owned confirmation in that order. PostgreSQL `clock_timestamp()` is checked after locking and again at the guarded write. A missing or unowned confirmation returns `CONFIRMATION_INVALID`. An expired or superseded preview returns `CONFIRMATION_EXPIRED`.
 - **Freshness.** The SHA-256 fingerprint binds user, cart and version, restaurant, sorted dish IDs, quantities, live prices, total, diet, allergens, profile city and budget, and resolved delivery address and coordinates. Both consent and placement recheck the current order, restaurant hours and dietary rules. Normal cart edits expire pending confirmations. Drift in a still-pending cart identity, version, restaurant or empty state returns `CART_CHANGED`. Fingerprint or total drift, including price or profile changes, returns `CONFIRMATION_STALE`. Obtain a fresh preview and fresh approvals after any of these changes.
 - **Single use.** Placement also checks the stored item and delivery snapshots. The conditional claim requires a pending, unconsumed, unexpired confirmation with valid consent timestamps and channel. `orders.confirmation_id UNIQUE` independently prevents duplicate orders. A replay returns `409 CONFIRMATION_REPLAYED`.
-- **Planned user interfaces.** The future web approval card and authenticated page at the preview's `consent_url` must call the same REST consent endpoint. Until that page exists, the REST workflow is available through Swagger UI.
+- **Planned user interfaces.** The future web approval card and authenticated page at the preview's `consent_url` must call the same REST consent endpoint. Until that page exists, the REST workflow is available through Swagger UI and is the operational approval path used by the MCP evaluator walkthrough. **No MCP tool can record consent**: `preview_order` never writes consent timestamps or creates an order, and `place_order` accepts only a confirmation identifier, so an MCP invocation or LLM-generated text can never satisfy the consent requirement.
 
 ## 6. Transaction handling and concurrent-order protection
 
@@ -81,6 +81,7 @@ The forward path is `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → 
 
 - Pydantic validates enums, bounds and input shapes. Cart quantities are strict integers 1–50, with zero allowed on PATCH for removal. Spice filters are 0–5 inclusive. Unsupported enum tokens return `422 VALIDATION`.
 - SQL only through SQLAlchemy parameter binding; no string-built SQL anywhere.
+- MCP tool errors reuse the redacted REST error envelope; unexpected tool failures return a generic `INTERNAL_ERROR` envelope after a payload-free log line, and transport-level failures (401/403/404/405/406/413/421 plus JSON-RPC codes) stay separated from business envelopes.
 - Use environment variables for secrets and application-managed logging with redaction. Future transcripts must be user-scoped and treated as sensitive data. Keep LLM API keys out of logs.
 - CORS uses an explicit origin list. Health endpoints expose no user data. Deployment requires a non-root container user.
 - Rate limiting on `POST /api/auth/register` and `POST /api/auth/login` is mandatory (per-IP sliding window → `429 RATE_LIMITED`). General rate limiting on other endpoints remains an optional bonus.

@@ -1,6 +1,6 @@
 # Twiggy Genie — Implementation Plan
 
-The [Commerce API](../README.md#implemented-api-endpoints) implements M1–M4. Its 20 REST operations cover 16 paths (4 public operations and 16 authenticated). The [source inventory](../README.md#automated-test-inventory) contains 125 test methods in 14 modules. The dataset under `data/raw/twiggy_genie_v1` remains read-only.
+The [Commerce API](../README.md#implemented-api-endpoints) implements M1–M4 and the [MCP server](MCP_DESIGN.md) implements M5: 20 REST operations on 16 paths (4 public operations and 16 authenticated) plus exactly eight authenticated MCP tools over Streamable HTTP at `/mcp`. The [source inventory](../README.md#automated-test-inventory) contains 162 test methods in 17 modules. The dataset under `data/raw/twiggy_genie_v1` remains read-only.
 
 | Milestone | Status | Scope |
 | --- | --- | --- |
@@ -8,7 +8,7 @@ The [Commerce API](../README.md#implemented-api-endpoints) implements M1–M4. I
 | M2 | Complete | Seed loader, authentication, profiles, restaurant discovery and menus |
 | M3 | Complete | Transactional cart and deterministic safeguards |
 | M4 | Complete | Order preview, consent, placement, history, tracking and cancellation |
-| M5 | Pending | Streamable HTTP MCP server and eight tools |
+| M5 | Complete | Streamable HTTP MCP server and eight tools |
 | M6 | Pending | Genie conversational agent and SSE chat |
 | M7 | Pending | React + Vite frontend and approval UI |
 | M8 | Pending | Evaluation, deployment and submission |
@@ -39,15 +39,19 @@ The sections below retain the acceptance criteria for each milestone. Planned ca
 - An effective cart mutation **expires** the prior pending confirmation. Reusing it returns `CONFIRMATION_EXPIRED`. `CART_CHANGED` applies when a confirmation is still pending but the active cart, restaurant, version or contents no longer meet the cart identity or nonempty checks. See the [distinct test cases](../backend/tests/test_order_service.py#L2250).
 - Placement writes the order, snapshots and initial event before the guarded claim, then clears the cart and increments its version while retaining the active row. All writes commit together. See [transaction ordering](DATABASE_DESIGN.md#6-transactions-and-concurrency).
 
-## M5 — MCP server (eight tools) (depends on M4)
+## M5 — MCP server (eight tools) (depends on M4) — **complete**
+**Delivered (recorded evidence).** Streamable HTTP MCP mounted at the canonical `/mcp` route in the FastAPI process using the pinned official SDK (`mcp==2.4.1`); per-request bearer JWT plus `sub` validation on every `/mcp` request; session ownership bound to `sub` with `403` on mismatch and `404` for unknown/expired sessions; strict typed tool-argument validation that rejects unknown or wrongly typed inputs before service execution; exactly the eight documented tools with Pydantic-derived JSON Schema (UUID `confirmation_id`/`order_id`, `spice_min`/`spice_max` 0–5, normalized search, `veg_safe` semantics, `eta_minutes`/`eta_source`/`eta_is_estimated`); the shared error taxonomy; `consent_url` in preview output pointing at the planned page while the authenticated REST endpoint remains the operational approval path. Previously executed verification recorded for this milestone: 162/162 complete regressions (including a reverse-order run), 37/37 independent focused MCP verification, 15/15 live eight-tool checks, a completed cross-interface MCP preview → REST consent → MCP placement/tracking/cancellation journey in `twiggy_genie_m12_test`, and preservation of the 20-operation/16-path REST inventory.
+
+Acceptance criteria retained below:
+
 - Mount Streamable HTTP MCP app at `/mcp`; per-request bearer JWT + `exp` + `sub` validation on every `/mcp` request; exactly the eight tools of MCP_DESIGN with Pydantic-derived JSON Schema (UUID `confirmation_id`/`order_id`, `spice_min`/`spice_max` 0–5, normalized search, `veg_safe` semantics, `eta_minutes`/`eta_source`/`eta_is_estimated`); shared error taxonomy; external MCP consent via `consent_url`.
 - Acceptance: manifest lists exactly the eight required tool names; scripted MCP client session authenticates and exercises every tool end-to-end (including search on the user's city, menu for R001, add of D0001, preview → backend consent → place → track → cancel); expired/mismatched tokens rejected; cross-user order access returns `ORDER_NOT_FOUND`.
 
 ### Integration dependencies
 
-- **Human consent page.** Preview already returns `/orders/confirm/{confirmation_id}`. The authenticated page is pending. External clients must direct a human to approve the exact preview via the existing REST endpoint. Preserve the eight-tool limit and separate second approval.
-- **Menu output.** The [planned MCP contract](MCP_DESIGN.md#get_menu) includes `city` and `open_hours`. The [REST menu summary](../backend/app/schemas/menu.py) currently includes only `id`, `name` and effective `is_open`. Supply the additional data during MCP integration without exposing restaurant descriptions.
-- **Tracking.** Forward transitions currently use an internal guarded service. Automatic order progression is pending. Tracking must report persisted state and events.
+- **Human consent page.** Preview returns `/orders/confirm/{confirmation_id}`. The authenticated page is pending (M7); the underlying `consent_url` destination is not yet available. External clients must direct a human to approve the exact preview via the existing authenticated REST consent endpoint, which is operational. The eight-tool limit and separate second approval above ₹2,000 are preserved on the MCP surface.
+- **Menu output.** Delivered in M5: the MCP `get_menu` contract returns the restaurant's `city` and `open_hours` in addition to `id`, `name` and effective `is_open`, without exposing restaurant descriptions, while the REST menu summary remains limited to its original three fields.
+- **Tracking.** Forward transitions currently use an internal guarded service. Automatic order progression is pending. MCP `track_order` reports persisted state and the chronological public event timeline.
 
 ## M6 — Genie agent and streaming chat (depends on M5)
 - Agent orchestrator (bounded loop, persisted transcripts, SSE events per API_DESIGN §6), provider-agnostic LLM client.
@@ -94,17 +98,18 @@ Refresh-token/revocation infrastructure; real address geocoding for ETA; live or
 
 ## Deployment considerations (planned)
 
-- Local development currently uses PostgreSQL 16 on host port `5433` and Uvicorn for REST (default `8001` or alternative `8002`). The target adds `/mcp` in the same process and a Vite development server with an API proxy.
+- Local development currently uses PostgreSQL 16 on host port `5433` and Uvicorn for REST plus the implemented `/mcp` endpoint in the same process (default port `8001` or alternative `8002`). The remaining target adds the Vite development server with an API proxy.
+- MCP transport deployment items: the Streamable HTTP session manager stores sessions in process memory, so the deployed API must run as a single replica or route `Mcp-Session-Id` stickily; Host/Origin validation (currently loopback Host patterns plus the configured CORS origins) must be reconfigured for the public host and reviewed for browser clients; and any upgrade of the pinned `mcp==2.4.1` SDK must re-verify the documented HTTP `403` session-ownership contract, which relies on the pinned version's internal session-owner mapping (covered by `tests/test_mcp_foundation.py`).
 - Container deploy: one API image (non-root user), one web image (static build served by nginx), PostgreSQL with named volume; env vars: `DATABASE_URL`, `JWT_SECRET`, `JWT_TTL_SECONDS`, `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `CONFIRMATION_TTL_SECONDS`, optional `EVAL_ENABLED`.
 - Ops: health checks on `/api/health/db`; seed as a one-shot job on first boot (idempotent); migrations before seed; logs structured and secret-free; HTTPS terminated at the edge; DB credentials via secrets, not env-committed files.
 - Rollback story: schema changes only through Alembic revisions; seed re-runs are additive; app deploys are stateless so rolling back an image never loses carts/orders.
 
 ## Definition of done (consolidated acceptance)
-1. Eight MCP tools, exactly, typed, remote-accessible over Streamable HTTP with bearer auth.
+1. Eight MCP tools, exactly, typed, remote-accessible over Streamable HTTP with bearer auth. (Delivered in M5.)
 2. REST surface implemented per API_DESIGN with the documented envelopes.
 3. Streaming chat + live cart panel working end to end.
 4. PostgreSQL/SQLAlchemy persistence with preserved dataset IDs and validated seed counts.
-5. User isolation verified (cross-user access indistinguishable from not-found across REST and MCP).
+5. User isolation verified (cross-user access indistinguishable from not-found across REST and MCP). (Delivered in M5 for REST and MCP; agent-surface verification remains with M6/M8.)
 6. Deterministic diet/allergen/city/budget/availability/ETA guards with tests.
 7. Order lifecycle and cancellation per state machine; audit timeline present.
 8. Confirmation lifecycle: single-use, owner-bound, TTL-enforced, replay- and drift-protected.
