@@ -6,6 +6,7 @@ alembic
 pydantic-settings
 python-dotenv
 httpx
+mcp==2.4.1
 argon2-cffi==25.1.0
 PyJWT==2.15.1
 tzdata==2026.6

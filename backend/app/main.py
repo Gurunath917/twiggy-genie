@@ -3,17 +3,47 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.db.session import dispose_engine
+from app.mcp.server import MCP_PATH, MCPTransport
+
+
+def _cors(app: ASGIApp, *, origins: list[str]) -> ASGIApp:
+    """Select the header policy before CORS handles preflight without routing."""
+    rest = CORSMiddleware(
+        app,
+        allow_origins=origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+    mcp = CORSMiddleware(
+        app,
+        allow_origins=origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=[
+            "Authorization", "Content-Type", "Last-Event-ID", "Mcp-Method",
+            "Mcp-Name", "Mcp-Protocol-Version", "Mcp-Session-Id",
+        ],
+        expose_headers=["Mcp-Session-Id"],
+    )
+
+    async def dispatch(scope: Scope, receive: Receive, send: Send) -> None:
+        policy = mcp if scope.get("path") == MCP_PATH else rest
+        await policy(scope, receive, send)
+
+    return dispatch
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Validate settings on startup and dispose lazy DB engine on shutdown."""
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    """Run the SDK manager explicitly and stop it before disposing the DB engine."""
     settings = get_settings()
     logger = configure_logging(settings.log_level)
     logger.info(
@@ -23,7 +53,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         settings.api_port,
     )
     try:
-        yield
+        async with application.state.mcp.run():
+            yield
     finally:
         await dispose_engine()
         logger.info("Shutdown complete for %s", settings.app_name)
@@ -39,16 +70,12 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    application.add_middleware(
-        CORSMiddleware,
-        allow_origins=settings.cors_origins,
-        allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type"],
-    )
+    application.add_middleware(_cors, origins=settings.cors_origins)
 
     register_exception_handlers(application)
     application.include_router(api_router)
+    application.state.mcp = MCPTransport()
+    application.add_route(MCP_PATH, application.state.mcp, name="mcp", include_in_schema=False)
     return application
 
 
