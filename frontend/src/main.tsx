@@ -6,6 +6,7 @@ import "./styles/layout.css";
 import "./styles/discovery.css";
 import "./styles/auth.css";
 import "./styles/commerce.css";
+import "./styles/genie.css";
 import { App } from "./App";
 
 createRoot(document.getElementById("root")!).render(

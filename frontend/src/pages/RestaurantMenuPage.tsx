@@ -32,6 +32,7 @@ export function RestaurantMenuPage() {
   const { status, user } = useAuth();
   const {
     mutating,
+    genieTurnActive,
     pendingDishId,
     getDishQuantity,
     addDish,
@@ -629,7 +630,7 @@ export function RestaurantMenuPage() {
               restaurantOpen={effectiveOpen}
               quantity={getDishQuantity(dish.id)}
               busy={mutating && pendingDishId === dish.id}
-              controlsDisabled={mutating}
+              controlsDisabled={mutating || genieTurnActive}
               onAdd={(d) => void handleAddDish(d)}
               onUpdateQuantity={(d, q) => void handleUpdateDishQty(d, q)}
             />
@@ -639,7 +640,7 @@ export function RestaurantMenuPage() {
 
       <SwitchRestaurantDialog
         conflict={switchConflict}
-        busy={mutating || switchChecking}
+        busy={mutating || switchChecking || genieTurnActive}
         driftWarning={switchDriftWarning}
         onKeepCurrent={() => {
           setSwitchConflict(null);

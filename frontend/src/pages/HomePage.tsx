@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useRestaurants } from "../hooks/useRestaurants";
 import { useAuth } from "../state/AuthContext";
+import { useGenie } from "../state/GenieContext";
 import { HERO_FOOD_ASSET } from "../utils/assets";
 import { DIET_LABEL } from "../utils/constants";
 import { formatRupees } from "../utils/format";
@@ -31,6 +32,7 @@ function buildUserKey(user: {
 
 export function HomePage() {
   const { status, user } = useAuth();
+  const { stagePendingCraving } = useGenie();
   const navigate = useNavigate();
   const isAuth = status === "authenticated" && user !== null;
   const savedCity = isAuth ? user.profile.city : "Bengaluru";
@@ -76,10 +78,10 @@ export function HomePage() {
     e.preventDefault();
     const trimmed = craving.trim();
     if (trimmed) {
-      navigate(`/genie?q=${encodeURIComponent(trimmed)}`);
-    } else {
-      navigate("/genie");
+      stagePendingCraving(trimmed);
     }
+    // Keep customer craving text strictly in memory — never expose it in URLs, history, or login redirects.
+    navigate("/genie");
   };
 
   const directoryParams = new URLSearchParams();

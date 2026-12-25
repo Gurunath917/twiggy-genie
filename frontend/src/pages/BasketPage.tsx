@@ -20,6 +20,7 @@ export function BasketPage() {
     itemCount,
     loading,
     mutating,
+    genieTurnActive,
     pendingDishId,
     error,
     refreshCart,
@@ -154,7 +155,8 @@ export function BasketPage() {
 
   const budgetWarnings = cart.warnings.filter((w) => w.code === "BUDGET_WARNING");
   const hasViolations = cart.items.some((item) => item.violations.length > 0);
-  const canReview = cart.restaurant.is_open && !hasViolations && !mutating && !reviewing;
+  const busyLock = mutating || reviewing || genieTurnActive;
+  const canReview = cart.restaurant.is_open && !hasViolations && !busyLock;
 
   return (
     <Container className="tg-page tg-has-mob-checkout">
@@ -166,6 +168,14 @@ export function BasketPage() {
       {actionError && (
         <div className="tg-callout tg-callout-err" role="alert">
           <span>{actionError}</span>
+        </div>
+      )}
+
+      {genieTurnActive && (
+        <div className="tg-callout tg-callout-warn" role="status">
+          <span>
+            Genie is currently working on your request. Please wait or stop it before modifying your basket.
+          </span>
         </div>
       )}
 
@@ -214,7 +224,7 @@ export function BasketPage() {
             <Button
               variant="quiet"
               size="sm"
-              disabled={mutating || reviewing}
+              disabled={busyLock}
               onClick={() => setClearDialogOpen(true)}
             >
               Clear basket
@@ -257,7 +267,7 @@ export function BasketPage() {
                     <button
                       type="button"
                       aria-label={`Decrease quantity of ${item.name}`}
-                      disabled={mutating || reviewing}
+                      disabled={busyLock}
                       onClick={() => void handleQtyChange(item.dish_id, item.quantity - 1)}
                     >
                       −
@@ -268,7 +278,7 @@ export function BasketPage() {
                     <button
                       type="button"
                       aria-label={`Increase quantity of ${item.name}`}
-                      disabled={mutating || reviewing || item.quantity >= 50 || !cart.restaurant?.is_open}
+                      disabled={busyLock || item.quantity >= 50 || !cart.restaurant?.is_open}
                       onClick={() => void handleQtyChange(item.dish_id, item.quantity + 1)}
                     >
                       +
@@ -277,7 +287,7 @@ export function BasketPage() {
                   <button
                     type="button"
                     className="tg-remove-link"
-                    disabled={mutating || reviewing}
+                    disabled={busyLock}
                     onClick={() => void handleRemove(item.dish_id)}
                   >
                     Remove

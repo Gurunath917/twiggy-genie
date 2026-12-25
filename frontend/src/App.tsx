@@ -4,9 +4,9 @@ import { ErrorBoundary } from "./components/layout/ErrorBoundary";
 import { ProtectedRoute } from "./components/layout/ProtectedRoute";
 import { BasketPage } from "./pages/BasketPage";
 import { CheckoutConfirmPage } from "./pages/CheckoutConfirmPage";
+import { GeniePage } from "./pages/GeniePage";
 import { HomePage } from "./pages/HomePage";
 import { LoginPage } from "./pages/LoginPage";
-import { MilestonePlaceholder } from "./pages/MilestonePlaceholder";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { OrderDetailPage } from "./pages/OrderDetailPage";
 import { OrdersPage } from "./pages/OrdersPage";
@@ -16,12 +16,14 @@ import { RestaurantMenuPage } from "./pages/RestaurantMenuPage";
 import { RestaurantsPage } from "./pages/RestaurantsPage";
 import { AuthProvider } from "./state/AuthContext";
 import { CartProvider } from "./state/CartContext";
+import { GenieProvider } from "./state/GenieContext";
 import { ToastProvider } from "./state/ToastContext";
 
 export function AppRoutes() {
   return (
     <CartProvider>
-      <Routes>
+      <GenieProvider>
+        <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
         <Route element={<AppShell />}>
@@ -85,15 +87,15 @@ export function AppRoutes() {
           <Route
             path="/genie"
             element={
-              <MilestonePlaceholder
-                title="Genie Concierge"
-                description="Dedicated conversational meal discovery and ordering workspace."
-              />
+              <ProtectedRoute>
+                <GeniePage />
+              </ProtectedRoute>
             }
           />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Routes>
+      </GenieProvider>
     </CartProvider>
   );
 }

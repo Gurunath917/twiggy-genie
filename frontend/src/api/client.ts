@@ -20,6 +20,12 @@ export function registerUnauthorizedHandler(handler: UnauthorizedHandler | null)
   unauthorizedHandler = handler;
 }
 
+export function notifyUnauthorized(failedToken: string | null): void {
+  if (unauthorizedHandler) {
+    unauthorizedHandler(failedToken);
+  }
+}
+
 export function getApiBaseUrl(): string {
   const configured = import.meta.env.VITE_API_BASE_URL;
   if (typeof configured === "string" && configured.trim()) {

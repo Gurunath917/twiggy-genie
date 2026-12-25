@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ApiError, toFriendlyError } from "../api/errors";
 import { consentOrderApi, placeOrderApi } from "../api/orders";
 import { useAuth } from "../state/AuthContext";
@@ -21,6 +21,12 @@ function formatRemaining(ms: number): string {
 
 export function CheckoutConfirmPage() {
   const { confirmationId } = useParams<{ confirmationId: string }>();
+  const location = useLocation();
+  const previewRefreshNotice =
+    typeof (location.state as { previewRefreshNotice?: unknown } | null)?.previewRefreshNotice ===
+    "string"
+      ? (location.state as { previewRefreshNotice: string }).previewRefreshNotice
+      : null;
   const { user } = useAuth();
   const {
     pendingConfirmation,
@@ -239,6 +245,12 @@ export function CheckoutConfirmPage() {
           <span>{isExpired ? "Review expired" : `Expires in ${formatRemaining(remainingMs)}`}</span>
         </span>
       </div>
+
+      {previewRefreshNotice && (
+        <div className="tg-callout tg-callout-warn" role="status">
+          <span>{previewRefreshNotice}</span>
+        </div>
+      )}
 
       {ambiguousOutcome && (
         <div className="tg-callout tg-callout-warn" role="alert" style={{ flexDirection: "column", gap: "10px" }}>

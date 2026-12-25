@@ -31,10 +31,9 @@ describe("Application shell, navigation, and safe routing", () => {
     expect(screen.getAllByRole("img").length).toBeGreaterThanOrEqual(9);
   });
 
-  it("renders honest placeholder on upcoming Genie route without simulating AI or milestone jargon", () => {
+  it("protects the live Genie route and redirects unauthenticated visitors to Sign in", async () => {
     renderPath("/genie");
-    expect(screen.getByRole("heading", { name: "Genie Concierge" })).toBeInTheDocument();
-    expect(screen.getByText(/coming soon\./i)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Welcome back to your table." })).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/M7\.\d/);
   });
 

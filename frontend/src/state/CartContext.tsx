@@ -53,11 +53,53 @@ export interface VerifiedPlacement {
   userId: string;
 }
 
+export interface ApplyCartMeta {
+  expectedEpoch?: number;
+  expectedUserId?: string;
+  /** When true (used for SSE cart_updated events), reject strictly older or conflicting equal-version snapshots. */
+  rejectOlderVersion?: boolean;
+}
+
+export interface RefreshCartMeta {
+  expectedEpoch?: number;
+  expectedUserId?: string;
+}
+
+function areCartContentsEqual(a: CartResponse, b: CartResponse): boolean {
+  if (
+    a.subtotal !== b.subtotal ||
+    (a.restaurant?.id ?? null) !== (b.restaurant?.id ?? null) ||
+    (a.restaurant?.is_open ?? null) !== (b.restaurant?.is_open ?? null) ||
+    a.items.length !== b.items.length
+  ) {
+    return false;
+  }
+  const sortItems = (list: CartResponse["items"]) =>
+    [...list].sort((x, y) => x.dish_id.localeCompare(y.dish_id));
+  const sa = sortItems(a.items);
+  const sb = sortItems(b.items);
+  for (let i = 0; i < sa.length; i += 1) {
+    if (
+      sa[i].dish_id !== sb[i].dish_id ||
+      sa[i].quantity !== sb[i].quantity ||
+      sa[i].unit_price !== sb[i].unit_price ||
+      sa[i].violations.length !== sb[i].violations.length
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export type ApplyCartResult = "applied" | "stale" | "conflict";
+
 interface CartContextValue {
   cart: CartResponse | null;
   itemCount: number;
   loading: boolean;
   mutating: boolean;
+  genieTurnActive: boolean;
+  reconciliationPending: boolean;
   pendingDishId: string | null;
   error: string | null;
   pendingConfirmation: PendingConfirmationState | null;
@@ -66,8 +108,9 @@ interface CartContextValue {
   getSessionEpoch: () => number;
   getActiveUserId: () => string | null;
   getProfileKey: () => string;
+  isCartMutating: () => boolean;
   getDishQuantity: (dishId: string) => number;
-  refreshCart: () => Promise<CartResponse | null>;
+  refreshCart: (meta?: RefreshCartMeta) => Promise<CartResponse | null>;
   addDish: (params: {
     dishId: string;
     dishName: string;
@@ -80,14 +123,16 @@ interface CartContextValue {
   removeItem: (dishId: string) => Promise<CartMutationResult>;
   clearBasket: () => Promise<CartMutationResult>;
   // M7.4 SSE-ready authoritative integration hooks
-  applyAuthoritativeCart: (nextCart: CartResponse) => void;
+  setGenieTurnActive: (active: boolean, expectedEpoch?: number) => void;
+  setReconciliationPending: (pending: boolean, expectedEpoch?: number) => void;
+  applyAuthoritativeCart: (nextCart: CartResponse, meta?: ApplyCartMeta) => ApplyCartResult;
   setPendingConfirmation: (
     preview: OrderPreviewResponse | null,
     meta?: { expectedEpoch?: number; expectedProfileKey?: string },
   ) => void;
   invalidatePendingConfirmation: (reason: string) => void;
   recordVerifiedPlacement: (order: OrderOut, expectedEpoch?: number) => void;
-  notifyOrderUpdated: (order: OrderOut) => void;
+  notifyOrderUpdated: (order: OrderOut, expectedEpoch?: number) => void;
 }
 
 const EMPTY_CART: CartResponse = {
@@ -120,6 +165,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const [cart, setCart] = useState<CartResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [mutating, setMutating] = useState(false);
+  const [genieTurnActive, setGenieTurnActiveState] = useState(false);
+  const [reconciliationPending, setReconciliationPendingState] = useState(false);
   const [pendingDishId, setPendingDishId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pendingConfirmation, setPendingConfirmationState] =
@@ -132,6 +179,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const readSeqRef = useRef(0);
   const queueRef = useRef<Promise<unknown>>(Promise.resolve());
   const inFlightRef = useRef(false);
+  const genieTurnActiveRef = useRef(false);
+  const reconciliationPendingRef = useRef(false);
   const cartRef = useRef<CartResponse | null>(null);
   const profileKeyRef = useRef(profileKey);
   const userIdRef = useRef(userId);
@@ -141,27 +190,80 @@ export function CartProvider({ children }: { children: ReactNode }) {
   profileKeyRef.current = profileKey;
   userIdRef.current = userId;
 
-  const applyAuthoritativeCart = useCallback((nextCart: CartResponse) => {
-    // Supersede any older in-flight GET /api/cart so stale reads cannot overwrite newer state.
-    readSeqRef.current += 1;
-    cartRef.current = nextCart;
-    setCart(nextCart);
-    setError(null);
-    setPendingConfirmationState((prev) => {
-      if (!prev) return null;
-      if (prev.cartVersion !== nextCart.version) {
-        return {
-          ...prev,
-          invalidatedReason:
-            "Your basket changed after this order review was created. Please review your basket again.",
-        };
+  const applyAuthoritativeCart = useCallback(
+    (nextCart: CartResponse, meta?: ApplyCartMeta): ApplyCartResult => {
+      if (meta?.expectedEpoch !== undefined && meta.expectedEpoch !== sessionEpochRef.current) {
+        return "stale";
       }
-      return prev;
-    });
+      if (meta?.expectedUserId !== undefined && meta.expectedUserId !== userIdRef.current) {
+        return "stale";
+      }
+      if (
+        !nextCart ||
+        !Array.isArray(nextCart.items) ||
+        typeof nextCart.version !== "number" ||
+        !Number.isInteger(nextCart.version) ||
+        nextCart.version < 0
+      ) {
+        return "conflict";
+      }
+      // Reject strictly older snapshots as stale; reject conflicting equal-version snapshots as integrity conflicts.
+      const current = cartRef.current;
+      if (meta?.rejectOlderVersion && current !== null) {
+        if (nextCart.version < current.version) {
+          return "stale";
+        }
+        if (nextCart.version === current.version && !areCartContentsEqual(current, nextCart)) {
+          return "conflict";
+        }
+      }
+      // Supersede any older in-flight GET /api/cart so stale reads cannot revert this state.
+      readSeqRef.current += 1;
+      const contentChanged = current !== null && !areCartContentsEqual(current, nextCart);
+      cartRef.current = nextCart;
+      setCart(nextCart);
+      setError(null);
+      setPendingConfirmationState((prev) => {
+        if (!prev) return null;
+        if (prev.cartVersion !== nextCart.version || contentChanged) {
+          return {
+            ...prev,
+            invalidatedReason:
+              "Your basket changed after this order review was created. Please review your basket again.",
+          };
+        }
+        return prev;
+      });
+      return "applied";
+    },
+    [],
+  );
+
+  const setGenieTurnActive = useCallback((active: boolean, expectedEpoch?: number) => {
+    if (expectedEpoch !== undefined && expectedEpoch !== sessionEpochRef.current) {
+      return;
+    }
+    genieTurnActiveRef.current = active;
+    setGenieTurnActiveState(active);
   }, []);
 
-  const refreshCart = useCallback(async (): Promise<CartResponse | null> => {
-    if (!userIdRef.current) return null;
+  const setReconciliationPending = useCallback((pending: boolean, expectedEpoch?: number) => {
+    if (expectedEpoch !== undefined && expectedEpoch !== sessionEpochRef.current) {
+      return;
+    }
+    reconciliationPendingRef.current = pending;
+    setReconciliationPendingState(pending);
+  }, []);
+
+  const refreshCart = useCallback(async (meta?: RefreshCartMeta): Promise<CartResponse | null> => {
+    const activeUid = userIdRef.current;
+    if (!activeUid) return null;
+    if (meta?.expectedEpoch !== undefined && meta.expectedEpoch !== sessionEpochRef.current) {
+      return null;
+    }
+    if (meta?.expectedUserId !== undefined && meta.expectedUserId !== activeUid) {
+      return null;
+    }
     const epoch = sessionEpochRef.current;
     const seq = ++readSeqRef.current;
 
@@ -173,18 +275,31 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
     try {
       const next = await getCartApi(controller.signal);
-      if (epoch !== sessionEpochRef.current || seq !== readSeqRef.current || controller.signal.aborted) {
+      if (
+        epoch !== sessionEpochRef.current ||
+        activeUid !== userIdRef.current ||
+        seq !== readSeqRef.current ||
+        controller.signal.aborted
+      ) {
         return null;
       }
       if (!next || !Array.isArray(next.items)) {
         setLoading(false);
         return null;
       }
-      applyAuthoritativeCart(next);
+      applyAuthoritativeCart(next, { expectedEpoch: epoch, expectedUserId: activeUid });
+      // An authoritative basket read resolved any pending reconciliation lock.
+      reconciliationPendingRef.current = false;
+      setReconciliationPendingState(false);
       setLoading(false);
       return next;
     } catch (err) {
-      if (epoch !== sessionEpochRef.current || seq !== readSeqRef.current || isAbortError(err)) {
+      if (
+        epoch !== sessionEpochRef.current ||
+        activeUid !== userIdRef.current ||
+        seq !== readSeqRef.current ||
+        isAbortError(err)
+      ) {
         return null;
       }
       setError(toFriendlyError(err));
@@ -199,7 +314,11 @@ export function CartProvider({ children }: { children: ReactNode }) {
     readSeqRef.current += 1;
     abortRef.current?.abort();
     inFlightRef.current = false;
+    genieTurnActiveRef.current = false;
+    reconciliationPendingRef.current = false;
     setMutating(false);
+    setGenieTurnActiveState(false);
+    setReconciliationPendingState(false);
     setPendingDishId(null);
 
     if (!userId) {
@@ -249,6 +368,16 @@ export function CartProvider({ children }: { children: ReactNode }) {
       if (!userIdRef.current) {
         return { ok: false, kind: "stale" };
       }
+      if (genieTurnActiveRef.current || reconciliationPendingRef.current) {
+        return {
+          ok: false,
+          kind: "error",
+          code: "CONFLICT",
+          message: reconciliationPendingRef.current
+            ? "Refresh your basket to confirm its current state before making changes."
+            : "Genie is currently working on your request. Please wait or press Stop before changing your basket.",
+        };
+      }
       if (inFlightRef.current) {
         return { ok: false, kind: "stale" };
       }
@@ -288,11 +417,11 @@ export function CartProvider({ children }: { children: ReactNode }) {
   );
 
   const reconcileAfterUncertain = useCallback(
-    async (epoch: number): Promise<void> => {
+    async (epoch: number, activeUid: string): Promise<void> => {
       try {
         const refreshed = await getCartApi();
-        if (epoch === sessionEpochRef.current) {
-          applyAuthoritativeCart(refreshed);
+        if (epoch === sessionEpochRef.current && activeUid === userIdRef.current) {
+          applyAuthoritativeCart(refreshed, { expectedEpoch: epoch, expectedUserId: activeUid });
         }
       } catch {
         // Leave error notice visible; caller decides whether to retry manually.
@@ -349,7 +478,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
             };
           }
           if (isUncertainError(err)) {
-            await reconcileAfterUncertain(epoch);
+            await reconcileAfterUncertain(epoch, userIdRef.current ?? "");
             return {
               ok: false,
               kind: "uncertain",
@@ -381,7 +510,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
         } catch (err) {
           if (epoch !== sessionEpochRef.current) return { ok: false, kind: "stale" };
           if (isUncertainError(err)) {
-            await reconcileAfterUncertain(epoch);
+            await reconcileAfterUncertain(epoch, userIdRef.current ?? "");
             return {
               ok: false,
               kind: "uncertain",
@@ -409,7 +538,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
         } catch (err) {
           if (epoch !== sessionEpochRef.current) return { ok: false, kind: "stale" };
           if (isUncertainError(err)) {
-            await reconcileAfterUncertain(epoch);
+            await reconcileAfterUncertain(epoch, userIdRef.current ?? "");
             return {
               ok: false,
               kind: "uncertain",
@@ -444,7 +573,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
         } catch (err) {
           if (epoch !== sessionEpochRef.current) return { ok: false, kind: "stale" };
           if (isUncertainError(err)) {
-            await reconcileAfterUncertain(epoch);
+            await reconcileAfterUncertain(epoch, userIdRef.current ?? "");
             return {
               ok: false,
               kind: "uncertain",
@@ -504,6 +633,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const getSessionEpoch = useCallback(() => sessionEpochRef.current, []);
   const getActiveUserId = useCallback(() => userIdRef.current, []);
   const getProfileKey = useCallback(() => profileKeyRef.current, []);
+  const isCartMutating = useCallback(() => inFlightRef.current, []);
 
   const invalidatePendingConfirmation = useCallback((reason: string) => {
     setPendingConfirmationState((prev) =>
@@ -511,7 +641,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
     );
   }, []);
 
-  const notifyOrderUpdated = useCallback((order: OrderOut) => {
+  const notifyOrderUpdated = useCallback((order: OrderOut, expectedEpoch?: number) => {
+    if (expectedEpoch !== undefined && expectedEpoch !== sessionEpochRef.current) {
+      return;
+    }
     setLastOrderUpdate(order);
   }, []);
 
@@ -535,6 +668,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
       itemCount,
       loading,
       mutating,
+      genieTurnActive: genieTurnActive || reconciliationPending,
+      reconciliationPending,
       pendingDishId,
       error,
       pendingConfirmation,
@@ -543,12 +678,15 @@ export function CartProvider({ children }: { children: ReactNode }) {
       getSessionEpoch,
       getActiveUserId,
       getProfileKey,
+      isCartMutating,
       getDishQuantity,
       refreshCart,
       addDish,
       updateQuantity,
       removeItem,
       clearBasket,
+      setGenieTurnActive,
+      setReconciliationPending,
       applyAuthoritativeCart,
       setPendingConfirmation,
       invalidatePendingConfirmation,
@@ -560,6 +698,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
       itemCount,
       loading,
       mutating,
+      genieTurnActive,
+      reconciliationPending,
       pendingDishId,
       error,
       pendingConfirmation,
@@ -568,12 +708,15 @@ export function CartProvider({ children }: { children: ReactNode }) {
       getSessionEpoch,
       getActiveUserId,
       getProfileKey,
+      isCartMutating,
       getDishQuantity,
       refreshCart,
       addDish,
       updateQuantity,
       removeItem,
       clearBasket,
+      setGenieTurnActive,
+      setReconciliationPending,
       applyAuthoritativeCart,
       setPendingConfirmation,
       invalidatePendingConfirmation,
