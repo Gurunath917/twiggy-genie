@@ -509,4 +509,97 @@ describe("M7.4A targeted Genie integration hardening", () => {
     expect(screen.queryByText("₹777")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("1 items in basket")).not.toBeInTheDocument();
   });
+
+  it("classifies verified pre-stream 404 NOT_FOUND and 405 METHOD_NOT_ALLOWED as normal errors without basket reconciliation", async () => {
+    for (const [status, code] of [
+      [404, "NOT_FOUND"],
+      [405, "METHOD_NOT_ALLOWED"],
+    ] as const) {
+      let cartCalls = 0;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.endsWith("/api/me")) return jsonResponse(USER_A);
+        if (url.endsWith("/api/cart")) {
+          cartCalls += 1;
+          return jsonResponse(EMPTY_CART);
+        }
+        if (url.endsWith("/api/chat")) {
+          return jsonResponse(
+            { error: { code, message: "Route error.", details: {} } },
+            status,
+          );
+        }
+        return jsonResponse({});
+      });
+
+      const { unmount } = renderApp("/genie");
+      const composer = await screen.findByLabelText("Ask Genie about food, menus, your basket, or orders");
+      await waitFor(() => expect(cartCalls).toBe(1));
+      fireEvent.change(composer, { target: { value: "Vegetarian meals under ₹300." } });
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+      expect(await screen.findByText("Could not finish")).toBeInTheDocument();
+      expect(screen.queryByText("Unconfirmed action")).not.toBeInTheDocument();
+      expect(
+        within(screen.getByRole("alert")).getByText(
+          "Genie is temporarily unavailable. You can still browse kitchens and manage your basket.",
+        ),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText(/couldn't confirm whether the action finished/i),
+      ).not.toBeInTheDocument();
+      // Must NOT issue extra GET /api/cart reconciliation after a verified route rejection.
+      expect(cartCalls).toBe(1);
+
+      unmount();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("keeps ambiguous 404/405 responses and unexpected 500/502/network errors conservatively uncertain", async () => {
+    const cases: Array<() => Response | Promise<Response>> = [
+      () =>
+        jsonResponse(
+          { error: { code: "INTERNAL_ERROR", message: "Unexpected 404.", details: {} } },
+          404,
+        ),
+      () => new Response("Not Found", { status: 404, headers: { "Content-Type": "text/plain" } }),
+      () =>
+        jsonResponse(
+          { error: { code: "UNEXPECTED_CODE", message: "Ambiguous 405.", details: {} } },
+          405,
+        ),
+      () =>
+        jsonResponse(
+          { error: { code: "INTERNAL_ERROR", message: "Init error.", details: {} } },
+          500,
+        ),
+      () =>
+        jsonResponse(
+          { error: { code: "BAD_GATEWAY", message: "Proxy error.", details: {} } },
+          502,
+        ),
+    ];
+
+    for (const makeChatResponse of cases) {
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.endsWith("/api/me")) return jsonResponse(USER_A);
+        if (url.endsWith("/api/cart")) return jsonResponse(EMPTY_CART);
+        if (url.endsWith("/api/chat")) return makeChatResponse();
+        return jsonResponse({});
+      });
+
+      const { unmount } = renderApp("/genie");
+      const composer = await screen.findByLabelText("Ask Genie about food, menus, your basket, or orders");
+      fireEvent.change(composer, { target: { value: "Vegetarian meals under ₹300." } });
+      fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+      expect(await screen.findByText("Unconfirmed action")).toBeInTheDocument();
+      expect(screen.queryByText("Could not finish")).not.toBeInTheDocument();
+
+      unmount();
+      vi.restoreAllMocks();
+    }
+  });
 });

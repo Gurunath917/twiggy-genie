@@ -665,10 +665,20 @@ export function GenieProvider({ children }: { children: ReactNode }) {
         const code = err instanceof ApiError ? err.code : "INTERNAL_ERROR";
         const httpStatus = err instanceof ApiError ? err.status : undefined;
         const friendly = getChatErrorMessage(code, httpStatus);
-        // Pre-stream HTTP rejections (401/409/422/503) never started a turn on the server.
+        // Genuine pre-stream route rejections (401/409/422/503, or exact backend 404 NOT_FOUND /
+        // 405 METHOD_NOT_ALLOWED) never started a turn or mutation. Ambiguous 404/405 codes, 0,
+        // 500, 502, 504, and unexpected responses stay conservatively classified as uncertain.
+        const isVerifiedRouteRejection =
+          err instanceof ApiError &&
+          ((httpStatus === 404 && code === "NOT_FOUND") ||
+            (httpStatus === 405 && code === "METHOD_NOT_ALLOWED"));
         const isDefinitePreStream =
           err instanceof ApiError &&
-          (httpStatus === 401 || httpStatus === 409 || httpStatus === 422 || httpStatus === 503) &&
+          (httpStatus === 401 ||
+            httpStatus === 409 ||
+            httpStatus === 422 ||
+            httpStatus === 503 ||
+            isVerifiedRouteRejection) &&
           !sawMutatingToolCall;
         const mayHaveMutated = !isDefinitePreStream;
 

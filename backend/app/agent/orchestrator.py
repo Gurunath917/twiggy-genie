@@ -37,12 +37,60 @@ from app.agent.prompts import (
 )
 from app.agent.types import AssistantMessage, ChatMessage, ToolCall, ToolResultMessage
 from app.core.logging import redact_sensitive_text
+from app.schemas.restaurant import SUPPORTED_CITIES, SUPPORTED_CUISINES
 
 logger = logging.getLogger("twiggy_genie.agent")
 
 DEFAULT_MAX_ITERATIONS = 8
 DEFAULT_MAX_TOOL_CALLS = 8
 MAX_TOOL_IDENTIFIER_LENGTH = 128
+MIN_DISCOVERY_SYNTHESIS_DISHES = 3
+
+_DISCOVERY_DISQUALIFY_RE = re.compile(
+    r"\b(?:"
+    r"cart|basket|bag|checkout|preview|consent|approve|status|track|receipt|history|"
+    r"compare|comparison|versus|vs|across|multiple|several|both|either|between|"
+    r"other\s+(?:kitchens?|restaurants?|places?)|more\s+(?:kitchens?|restaurants?|places?)|"
+    r"different\s+(?:kitchens?|restaurants?|places?|cuisines?)|alternatives?|"
+    r"all\s+(?:restaurants?|kitchens?|places?)|list\s+(?:all|every)|top\s+\d+|"
+    r"cheapest\s+(?:place|restaurant|kitchen)|"
+    r"combo|combos|bundle|together|combined|total\s+(?:of|under|below|less|within)|"
+    r"for\s+(?:two|three|four|\d+|us|family|group|friends)|meal\s+for\s+\d+|course|"
+    r"starter\s+and|main\s+and|drink\s+and|dessert\s+and|plus|"
+    r"with\s+(?:a\s+)?(?:drink|dessert|side|bread|naan|rice|roti)|"
+    r"do\s+you\s+have|unavailable|specific|exact|hours|opening\s+hours|"
+    r"something\s+nice|surprise\s+me|anything\s+good|whatever|same\s+as\s+last"
+    r")\b",
+    re.IGNORECASE,
+)
+_UNSUPPORTED_CONSTRAINT_RE = re.compile(
+    r"\b(?:"
+    r"vegan|halal|kosher|keto|low[\s-]?carb|high[\s-]?protein|low[\s-]?calorie|"
+    r"sugar[\s-]?free|diabetic|organic|paleo|whole30|"
+    r"no\s+(?:onion|garlic|salt|sugar|oil)|without\s+(?:onion|garlic|salt|sugar|oil)"
+    r")\b",
+    re.IGNORECASE,
+)
+_CATALOG_ID_RE = re.compile(r"\b(?:R\d{3}|D\d{4})\b", re.IGNORECASE)
+_EXPLICIT_BUDGET_RE = re.compile(
+    r"\b(?:under|below|less\s+than|within|max(?:imum)?|at\s+most|up\s+to)\s*"
+    r"(?:₹|rs\.?|inr)?\s*(\d{1,6})\b",
+    re.IGNORECASE,
+)
+_RUPEE_NUMBER_RE = re.compile(r"(?:₹|rs\.?|inr)\s*(\d{1,6})\b", re.IGNORECASE)
+_VEG_TERM_RE = re.compile(r"\b(?:veg|vegetarian|meatless|pure\s+veg)\b", re.IGNORECASE)
+_JAIN_TERM_RE = re.compile(r"\bjain\b", re.IGNORECASE)
+_SPICY_TERM_RE = re.compile(r"\b(?:spicy|extra\s+spicy|very\s+spicy|hot)\b", re.IGNORECASE)
+_MILD_TERM_RE = re.compile(r"\b(?:mild|not\s+spicy|non[\s-]?spicy|less\s+spicy)\b", re.IGNORECASE)
+_ALLERGEN_FREE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("dairy", re.compile(r"\b(?:dairy[\s-]?free|no\s+dairy|without\s+dairy|lactose[\s-]?free)\b", re.IGNORECASE)),
+    ("egg", re.compile(r"\b(?:egg[\s-]?free|no\s+eggs?|without\s+eggs?|eggless)\b", re.IGNORECASE)),
+    ("gluten", re.compile(r"\b(?:gluten[\s-]?free|no\s+gluten|without\s+gluten)\b", re.IGNORECASE)),
+    ("peanut", re.compile(r"\b(?:peanut[\s-]?free|nut[\s-]?free|no\s+(?:pea)?nuts?|without\s+(?:pea)?nuts?)\b", re.IGNORECASE)),
+    ("sesame", re.compile(r"\b(?:sesame[\s-]?free|no\s+sesame|without\s+sesame)\b", re.IGNORECASE)),
+    ("shellfish", re.compile(r"\b(?:shellfish[\s-]?free|no\s+shellfish|without\s+shellfish)\b", re.IGNORECASE)),
+    ("soy", re.compile(r"\b(?:soy[\s-]?free|soya[\s-]?free|no\s+soy[a]?|without\s+soy[a]?)\b", re.IGNORECASE)),
+)
 
 _UUID_RE = re.compile(
     r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
@@ -475,6 +523,174 @@ def _detect_unverified_claims(
     ]
 
 
+class _DiscoveryConstraints(BaseModel):
+    """Conservative structured constraints extracted for bounded discovery only."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    target_city: str
+    cuisine: str | None = None
+    max_price: int | None = None
+    veg_required: bool = False
+    jain_required: bool = False
+    required_diet: str
+    excluded_allergens: frozenset[str] = frozenset()
+    spice_min: int | None = None
+    spice_max: int | None = None
+
+
+def _extract_discovery_constraints(
+    user_message: str, profile: ProfileDigest, *, action_request: bool
+) -> _DiscoveryConstraints | None:
+    """Return conservative constraints if the turn is clearly simple read-only discovery."""
+    if action_request:
+        return None
+    if (
+        _DISCOVERY_DISQUALIFY_RE.search(user_message)
+        or _UNSUPPORTED_CONSTRAINT_RE.search(user_message)
+        or _CATALOG_ID_RE.search(user_message)
+    ):
+        return None
+    # Explicit cities (multiple cities imply comparison -> keep full loop).
+    matched_cities = [
+        city
+        for city in SUPPORTED_CITIES
+        if re.search(rf"\b{re.escape(city)}\b", user_message, re.IGNORECASE)
+    ]
+    if len(matched_cities) > 1:
+        return None
+    target_city = matched_cities[0] if matched_cities else profile.city
+
+    # Explicit cuisines (multiple cuisines imply comparison -> keep full loop).
+    matched_cuisines = [
+        cuisine
+        for cuisine in SUPPORTED_CUISINES
+        if re.search(rf"\b{re.escape(cuisine)}\b", user_message, re.IGNORECASE)
+    ]
+    if len(matched_cuisines) > 1:
+        return None
+    cuisine = matched_cuisines[0] if matched_cuisines else None
+
+    # Explicit single-item budget (multiple or conflicting numbers -> keep full loop).
+    budget_matches = [int(m.group(1)) for m in _EXPLICIT_BUDGET_RE.finditer(user_message)]
+    rupee_matches = [int(m.group(1)) for m in _RUPEE_NUMBER_RE.finditer(user_message)]
+    if len(set(budget_matches)) > 1 or len(set(rupee_matches)) > 1:
+        return None
+    if rupee_matches and not budget_matches:
+        return None
+    max_price: int | None = None
+    if budget_matches:
+        max_price = budget_matches[0]
+        if max_price <= 0:
+            return None
+
+    # Spice preferences (contradictory terms -> keep full loop).
+    wants_spicy = bool(_SPICY_TERM_RE.search(user_message))
+    wants_mild = bool(_MILD_TERM_RE.search(user_message))
+    if wants_spicy and wants_mild:
+        return None
+    spice_min = 4 if wants_spicy else None
+    spice_max = 2 if wants_mild else None
+
+    extra_allergens = {
+        code for code, pattern in _ALLERGEN_FREE_PATTERNS if pattern.search(user_message)
+    }
+    return _DiscoveryConstraints(
+        target_city=target_city,
+        cuisine=cuisine,
+        max_price=max_price,
+        veg_required=bool(_VEG_TERM_RE.search(user_message)),
+        jain_required=bool(_JAIN_TERM_RE.search(user_message)),
+        required_diet=profile.diet,
+        excluded_allergens=frozenset(set(profile.allergens) | extra_allergens),
+        spice_min=spice_min,
+        spice_max=spice_max,
+    )
+
+
+def _menu_satisfies_discovery(
+    constraints: _DiscoveryConstraints,
+    result: ToolExecutionResult,
+    verified_restaurants: dict[str, dict[str, Any]],
+) -> bool:
+    """Verify from authoritative tool results + visible shortlist that options suffice."""
+    if not verified_restaurants or not result.ok or result.tool != "get_menu":
+        return False
+    restaurant = result.structured.get("restaurant")
+    if not isinstance(restaurant, dict):
+        return False
+    if restaurant.get("is_open") is not True:
+        return False
+    city = restaurant.get("city")
+    if not isinstance(city, str) or city.lower() != constraints.target_city.lower():
+        return False
+    rid = restaurant.get("id")
+    if not isinstance(rid, str):
+        return False
+    if constraints.cuisine is not None:
+        search_row = verified_restaurants.get(rid)
+        if not isinstance(search_row, dict):
+            return False
+        rest_cuisine = search_row.get("cuisine")
+        if (
+            not isinstance(rest_cuisine, str)
+            or rest_cuisine.lower() != constraints.cuisine.lower()
+        ):
+            return False
+    # Check ONLY the dishes visible in model_payload_json so the synthesis model
+    # cannot be forced to answer when matching dishes were truncated away.
+    try:
+        model_obj = json.loads(result.model_payload_json)
+    except (TypeError, ValueError):
+        return False
+    visible_dishes = model_obj.get("dishes") if isinstance(model_obj, dict) else None
+    if not isinstance(visible_dishes, list) or not visible_dishes:
+        return False
+
+    matched = 0
+    for dish in visible_dishes:
+        if not isinstance(dish, dict):
+            continue
+        veg_type = dish.get("veg_type")
+        jain_friendly = dish.get("jain_friendly")
+        allergens_raw = dish.get("allergens")
+        price = dish.get("price")
+        spice_level = dish.get("spice_level")
+        if not isinstance(allergens_raw, list) or not isinstance(price, int) or isinstance(price, bool):
+            continue
+        dish_allergens = {str(a).lower() for a in allergens_raw}
+        if constraints.required_diet == "veg" and veg_type != "veg":
+            continue
+        if constraints.required_diet == "jain" and (
+            veg_type != "veg" or jain_friendly is not True
+        ):
+            continue
+        if constraints.required_diet == "egg" and veg_type not in ("veg", "egg"):
+            continue
+        if constraints.veg_required and veg_type != "veg":
+            continue
+        if constraints.jain_required and jain_friendly is not True:
+            continue
+        if dish_allergens & constraints.excluded_allergens:
+            continue
+        if "egg" in constraints.excluded_allergens and veg_type == "egg":
+            continue
+        if constraints.max_price is not None and price > constraints.max_price:
+            continue
+        if constraints.spice_min is not None and (
+            not isinstance(spice_level, int) or isinstance(spice_level, bool) or spice_level < constraints.spice_min
+        ):
+            continue
+        if constraints.spice_max is not None and (
+            not isinstance(spice_level, int) or isinstance(spice_level, bool) or spice_level > constraints.spice_max
+        ):
+            continue
+        matched += 1
+        if matched >= MIN_DISCOVERY_SYNTHESIS_DISHES:
+            return True
+    return False
+
+
 class GenieOrchestrator:
     """Stateless per-turn orchestrator over ``LLMClient`` and ``MCPToolExecutor``."""
 
@@ -595,17 +811,28 @@ class GenieOrchestrator:
         failed_single_attempt_tools: set[str] = set()
         saw_cart_mismatch = False
         saw_read_only_tool = False
+        verified_restaurants_by_id: dict[str, dict[str, Any]] = {}
         action_request = bool(_COMMERCE_ACTION_REQUEST_RE.search(normalized_message))
+        discovery_constraints = _extract_discovery_constraints(
+            normalized_message, ctx.profile, action_request=action_request
+        )
+        synthesis_ready = False
         tool_calls_used = 0
         prompt_tokens = 0
         completion_tokens = 0
         total_tokens = 0
 
         for _iteration in range(self._max_iterations):
+            in_final_synthesis = synthesis_ready
             try:
-                completion = await self._llm_client.complete(
-                    messages, tools=self._tool_specs
-                )
+                if in_final_synthesis:
+                    completion = await self._llm_client.complete(
+                        messages, tools=self._tool_specs, tool_choice="none"
+                    )
+                else:
+                    completion = await self._llm_client.complete(
+                        messages, tools=self._tool_specs
+                    )
             except LLMError as exc:
                 await self._emit(
                     events,
@@ -740,6 +967,42 @@ class GenieOrchestrator:
                     prompt_tokens=prompt_tokens,
                     completion_tokens=completion_tokens,
                     total_tokens=total_tokens,
+                )
+
+            if in_final_synthesis:
+                # Defense-in-depth: never execute tool calls emitted during a
+                # tool-disabled final synthesis completion.
+                msg = (
+                    "The assistant returned an unexpected tool request while preparing "
+                    "the final recommendation. No additional actions were executed."
+                )
+                await self._emit(
+                    events,
+                    on_event,
+                    TurnErrorEvent(code="UNEXPECTED_TOOL_CALL", message=msg),
+                )
+                await self._emit(events, on_event, MessageDeltaEvent(text=msg))
+                await self._emit(
+                    events,
+                    on_event,
+                    TurnCompletedEvent(
+                        outcome="provider_error",
+                        response_mode="read_only",
+                        tool_calls=tool_calls_used,
+                        final_text=msg,
+                    ),
+                )
+                return AgentTurnResult(
+                    outcome="provider_error",
+                    response_mode="read_only",
+                    final_text=msg,
+                    events=events,
+                    tool_records=tool_records,
+                    tool_call_count=tool_calls_used,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    total_tokens=total_tokens,
+                    error_category="UNEXPECTED_TOOL_CALL",
                 )
 
             batch_ok, batch_code, batch_message = self._validate_batch(
@@ -936,6 +1199,22 @@ class GenieOrchestrator:
 
                 if result.ok and read_only:
                     saw_read_only_tool = True
+                    if call.name == "search_restaurants":
+                        rows = result.structured.get("restaurants")
+                        if isinstance(rows, list):
+                            for row in rows:
+                                if isinstance(row, dict) and isinstance(row.get("id"), str):
+                                    verified_restaurants_by_id[row["id"]] = row
+                    elif (
+                        call.name == "get_menu"
+                        and discovery_constraints is not None
+                        and not verified_mutating_tools
+                        and not rejected_mutators
+                        and _menu_satisfies_discovery(
+                            discovery_constraints, result, verified_restaurants_by_id
+                        )
+                    ):
+                        synthesis_ready = True
                 elif result.ok and not read_only:
                     verified_mutating_tools.add(call.name)
                     verified_successes.append((call.name, result.structured))
@@ -1026,6 +1305,7 @@ __all__ = [
     "DEFAULT_MAX_TOOL_CALLS",
     "EventCallback",
     "GenieOrchestrator",
+    "MIN_DISCOVERY_SYNTHESIS_DISHES",
     "MessageDeltaEvent",
     "OrderUpdatedEvent",
     "ResponseMode",

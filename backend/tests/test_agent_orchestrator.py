@@ -76,10 +76,10 @@ from app.models import (  # noqa: E402
     VegTypeEnum,
 )
 from app.schemas.auth import RegisterRequest  # noqa: E402
-from app.schemas.order import OrderConsentRequest  # noqa: E402
+from app.schemas.order import OrderConsentRequest, OrderPreviewRequest  # noqa: E402
 from app.services.auth_service import register_user  # noqa: E402
-from app.services.availability import IST  # noqa: E402
-from app.services.order_service import record_consent  # noqa: E402
+from app.services.availability import IST, is_restaurant_open  # noqa: E402
+from app.services.order_service import preview_order, record_consent  # noqa: E402
 from app.services.seed_service import seed_catalog, validate_dataset  # noqa: E402
 from tests.test_db_schema import validate_test_database_url  # noqa: E402
 from tests.test_mcp_foundation import verify_target  # noqa: E402
@@ -95,8 +95,14 @@ class ScriptedLLM:
         self.responses = list(responses)
         self.calls = []
 
-    async def complete(self, messages, *, tools=None):
-        self.calls.append({"messages": list(messages), "tools": list(tools or [])})
+    async def complete(self, messages, *, tools=None, tool_choice=None):
+        self.calls.append(
+            {
+                "messages": list(messages),
+                "tools": list(tools or []),
+                "tool_choice": tool_choice,
+            }
+        )
         if not self.responses:
             raise AssertionError("ScriptedLLM ran out of responses.")
         item = self.responses.pop(0)
@@ -617,6 +623,8 @@ class TestAgentOrchestratorUnit(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Switched!", res.final_text)
 
     async def test_truncation_metadata_accurate_for_restaurants_menu_and_events(self):
+        self.assertEqual(MAX_RESTAURANTS_IN_MODEL_RESULT, 5)
+        self.assertEqual(MAX_DISHES_IN_MODEL_RESULT, 8)
         restaurants = [
             {
                 "id": f"R{i:03d}",
@@ -699,6 +707,334 @@ class TestAgentOrchestratorUnit(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(t_body["total_event_count"], MAX_EVENTS_IN_MODEL_RESULT + 3)
         self.assertEqual(t_body["returned_event_count"], MAX_EVENTS_IN_MODEL_RESULT)
         self.assertTrue(t_body["truncated"])
+
+    async def test_compact_projections_ordering_fields_empty_closed_and_commerce_preservation(self):
+        # Unsorted restaurants: compact model view retains exact fields & sorts (-rating, id)
+        # while authoritative structured payload preserves eta_source and all rows.
+        raw_restaurants = [
+            {
+                "id": f"R{i:03d}",
+                "name": f"Kitchen {i}",
+                "city": "Pune",
+                "cuisine": "North Indian",
+                "rating": 3.5 if i <= 3 else (4.8 if i in (7, 8) else 4.2),
+                "price_band": 2,
+                "is_open": True,
+                "open_hours": "10:00-23:00",
+                "eta_minutes": 20 + i,
+                "eta_source": "city_centroid",
+                "eta_is_estimated": True,
+            }
+            for i in range(1, 9)
+        ]
+        r_res = _project_success("search_restaurants", {"restaurants": raw_restaurants}, is_read_only=True)
+        r_model = json.loads(r_res.model_payload_json)
+        self.assertEqual([r["id"] for r in r_model["restaurants"]], ["R007", "R008", "R004", "R005", "R006"])
+        expected_r_keys = {
+            "id", "name", "city", "cuisine", "rating",
+            "price_band", "is_open", "open_hours", "eta_minutes", "eta_is_estimated",
+        }
+        for row in r_model["restaurants"]:
+            self.assertEqual(set(row.keys()), expected_r_keys)
+            self.assertNotIn("eta_source", row)
+            self.assertNotIn("description", row)
+        self.assertEqual(len(r_res.structured["restaurants"]), 8)
+        self.assertEqual(r_res.structured["restaurants"][0]["eta_source"], "city_centroid")
+
+        # Empty search result omits truncation_note.
+        r_empty = _project_success("search_restaurants", {"restaurants": []}, is_read_only=True)
+        r_empty_model = json.loads(r_empty.model_payload_json)
+        self.assertEqual((r_empty_model["total_count"], r_empty_model["returned_count"], r_empty_model["truncated"]), (0, 0, False))
+        self.assertNotIn("truncation_note", r_empty_model)
+
+        # Unsorted menu: low-ID expensive dishes must NOT evict high-ID affordable dishes.
+        raw_dishes = [
+            {
+                "id": f"D{i:04d}",
+                "name": f"Expensive {i}",
+                "veg_type": "veg",
+                "jain_friendly": False,
+                "spice_level": 1,
+                "allergens": ["gluten"],
+                "price": 500 + i,
+                "prep_minutes": 25,
+                "rating": 4.9,
+            }
+            for i in range(1, 6)
+        ] + [
+            {
+                "id": f"D{i:04d}",
+                "name": f"Affordable {i}",
+                "veg_type": "veg",
+                "jain_friendly": i % 2 == 0,
+                "spice_level": i % 6,
+                "allergens": ["dairy"] if i % 2 else [],
+                "price": 200 if i >= 8 else 250,
+                "prep_minutes": 15,
+                "rating": 4.7 if i == 9 else 4.1,
+            }
+            for i in range(6, 12)
+        ]
+        m_res = _project_success(
+            "get_menu",
+            {
+                "restaurant": {
+                    "id": "R017",
+                    "name": "Closed Kitchen",
+                    "city": "Pune",
+                    "open_hours": "10:00-22:00",
+                    "is_open": False,
+                },
+                "dishes": raw_dishes,
+            },
+            is_read_only=True,
+        )
+        m_model = json.loads(m_res.model_payload_json)
+        self.assertEqual(m_model["total_count"], 11)
+        self.assertEqual(m_model["returned_count"], 8)
+        self.assertTrue(m_model["truncated"])
+        self.assertFalse(m_model["restaurant"]["is_open"])
+        self.assertEqual(m_model["restaurant"]["city"], "Pune")
+        self.assertEqual(m_model["restaurant"]["open_hours"], "10:00-22:00")
+        self.assertEqual(
+            [d["id"] for d in m_model["dishes"]],
+            ["D0009", "D0008", "D0010", "D0011", "D0006", "D0007", "D0001", "D0002"],
+        )
+        expected_d_keys = {
+            "id", "name", "price", "veg_type", "allergens",
+            "jain_friendly", "spice_level", "rating",
+        }
+        for dish in m_model["dishes"]:
+            self.assertEqual(set(dish.keys()), expected_d_keys)
+            self.assertNotIn("prep_minutes", dish)
+        # Verify Jain, spice, allergen, and dietary fields preserved verbatim.
+        d9 = m_model["dishes"][0]
+        self.assertEqual((d9["veg_type"], d9["jain_friendly"], d9["spice_level"], d9["allergens"]), ("veg", False, 3, ["dairy"]))
+        d8 = m_model["dishes"][1]
+        self.assertEqual((d8["jain_friendly"], d8["allergens"]), (True, []))
+        # Authoritative structured payload retains all 11 dishes in original order with prep_minutes.
+        self.assertEqual(len(m_res.structured["dishes"]), 11)
+        self.assertEqual(m_res.structured["dishes"][0]["id"], "D0001")
+        self.assertEqual(m_res.structured["dishes"][0]["prep_minutes"], 25)
+
+        # Empty menu omits truncation_note.
+        m_empty = _project_success(
+            "get_menu",
+            {"restaurant": {"id": "R017", "name": "Closed Kitchen", "city": "Pune", "open_hours": "10:00-22:00", "is_open": False}, "dishes": []},
+            is_read_only=True,
+        )
+        m_empty_model = json.loads(m_empty.model_payload_json)
+        self.assertEqual((m_empty_model["total_count"], m_empty_model["returned_count"], m_empty_model["truncated"]), (0, 0, False))
+        self.assertNotIn("truncation_note", m_empty_model)
+
+        # Authoritative preview_order payload stays completely uncompacted (fingerprint, consent_url, eta_source).
+        cid = str(uuid4())
+        raw_preview = {
+            "confirmation_id": cid,
+            "order_fingerprint": "a" * 64,
+            "consent_url": f"/api/orders/confirmations/{cid}/consent",
+            "expires_at": "2026-01-10T06:40:00Z",
+            "expires_in_seconds": 600,
+            "total_amount": 343,
+            "eta_minutes": 37,
+            "eta_source": "city_centroid",
+            "eta_is_estimated": True,
+            "items": [{"dish_id": "D0001", "quantity": 1, "unit_price": 343}],
+            "requires_second_confirmation": False,
+            "warnings": [],
+        }
+        p_res = _project_success("preview_order", raw_preview, is_read_only=False)
+        self.assertEqual(json.loads(p_res.model_payload_json), p_res.structured)
+        self.assertEqual(p_res.structured["eta_source"], "city_centroid")
+        self.assertEqual(p_res.structured["order_fingerprint"], "a" * 64)
+
+    async def test_prompt_efficiency_and_budget_distinction_rules(self):
+        prompt = build_system_prompt(sample_profile(city="Pune", allergens=(), budget_max=None))
+        for required in (
+            "pass max_price to get_menu",
+            "budget_max",
+            "combined meal or cart totals",
+            "never relax explicit limits",
+            "simple food recommendation request",
+            "answer directly",
+            "Do not search additional kitchens",
+            "truncated=true",
+            "eta_is_estimated",
+            "0-5",
+            "verified dish names, prices, and catalog allergen fields",
+            "cross-contamination",
+            "confirm_switch=false",
+            "INR 2,000",
+            "cancel_order",
+            "track_order",
+            "egg allergy",
+        ):
+            self.assertIn(required, prompt)
+        self.assertNotIn("get_menu(max_price=...)", prompt)
+
+    async def test_bounded_discovery_synthesis_eligibility_matrix(self):
+        def make_search_res(cuisine="North Indian", city="Pune", rid="R017"):
+            return ok_result(
+                "search_restaurants",
+                {
+                    "restaurants": [
+                        {
+                            "id": rid,
+                            "name": "Masala Kitchen 17",
+                            "city": city,
+                            "cuisine": cuisine,
+                            "rating": 4.7,
+                            "price_band": 2,
+                            "is_open": True,
+                            "open_hours": "10:00-23:00",
+                            "eta_minutes": 30,
+                            "eta_is_estimated": True,
+                        }
+                    ],
+                    "total_count": 1,
+                    "returned_count": 1,
+                    "truncated": False,
+                },
+                read_only=True,
+            )
+
+        def make_menu_res(dishes, *, is_open=True, city="Pune", rid="R017"):
+            return ok_result(
+                "get_menu",
+                {
+                    "restaurant": {
+                        "id": rid,
+                        "name": "Masala Kitchen 17",
+                        "city": city,
+                        "open_hours": "10:00-23:00",
+                        "is_open": is_open,
+                    },
+                    "dishes": dishes,
+                    "total_count": len(dishes),
+                    "returned_count": len(dishes),
+                    "truncated": False,
+                },
+                read_only=True,
+            )
+
+        def dish(i, *, price=228, veg_type="veg", jain=False, spice=2, allergens=None):
+            return {
+                "id": f"D04{i:02d}",
+                "name": f"Dish {i}",
+                "price": price,
+                "veg_type": veg_type,
+                "allergens": allergens or [],
+                "jain_friendly": jain,
+                "spice_level": spice,
+                "rating": 4.5,
+            }
+
+        good_dishes = [dish(1), dish(2), dish(3)]
+        non_eligible_cases = [
+            # Empty menu
+            ("veg meals under ₹300", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res([])),
+            # Closed restaurant
+            ("veg meals under ₹300", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res(good_dishes, is_open=False)),
+            # Budget incompatible (all dishes > 300)
+            ("veg meals under ₹300", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res([dish(1, price=350), dish(2, price=400), dish(3, price=500)])),
+            # Only 2 dishes within budget (< 3 sufficiency bar)
+            ("veg meals under ₹300", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res([dish(1, price=200), dish(2, price=250), dish(3, price=350)])),
+            # Dietary / allergen incompatibility
+            ("veg meals under ₹300", sample_profile(diet="veg", city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res([dish(1, veg_type="nonveg"), dish(2, veg_type="egg"), dish(3, veg_type="veg")])),
+            ("veg meals under ₹300", sample_profile(diet="nonveg", city="Pune", allergens=("egg",), budget_max=None), make_search_res(), make_menu_res([dish(1, veg_type="egg"), dish(2, veg_type="egg"), dish(3, veg_type="egg")])),
+            ("dairy-free veg meals under ₹300", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res([dish(1, allergens=["dairy"]), dish(2, allergens=["dairy"]), dish(3)])),
+            # Unresolved spice or Jain requirements
+            ("spicy veg meals under ₹300", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res([dish(1, spice=2), dish(2, spice=3), dish(3, spice=1)])),
+            ("jain meals under ₹300", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res([dish(1, jain=False), dish(2, jain=False), dish(3, jain=True)])),
+            # Requested cuisine mismatch
+            ("South Indian veg meals under ₹300", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(cuisine="North Indian"), make_menu_res(good_dishes)),
+            # Explicit multi-kitchen comparison
+            ("compare veg meals under ₹300 across kitchens", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res(good_dishes)),
+            # Combined-meal budget
+            ("two veg meals combined under ₹300", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res(good_dishes)),
+            # Ambiguous intent / conflicting range
+            ("something nice", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res(good_dishes)),
+            ("veg meals between ₹200 and ₹300", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res(good_dishes)),
+            # Unsupported constraint (vegan)
+            ("vegan meals under ₹300", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res(good_dishes)),
+            # Discovery followed by requested cart mutation
+            ("veg meals under ₹300 and add one to my cart", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res(good_dishes)),
+            # Specific dish/restaurant ID lookup
+            ("show veg dishes under ₹300 at R017", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res(good_dishes)),
+        ]
+        for msg, prof, s_res, m_res in non_eligible_cases:
+            with self.subTest(msg=msg, diet=prof.diet, allergens=prof.allergens):
+                exec_map = {"search_restaurants": s_res, "get_menu": m_res}
+                ex = FakeExecutor(lambda _u, name, _a, em=exec_map: em[name])
+                llm = ScriptedLLM(
+                    [
+                        CompletionResult(tool_calls=[ToolCall(id="c1", name="search_restaurants", arguments={})]),
+                        CompletionResult(tool_calls=[ToolCall(id="c2", name="get_menu", arguments={"restaurant_id": "R017"})]),
+                        CompletionResult(text="Checked options."),
+                    ]
+                )
+                res = await GenieOrchestrator(llm, ex).run_turn(sample_ctx(msg, profile=prof))
+                self.assertIsNone(llm.calls[2]["tool_choice"], f"Should NOT force synthesis for {msg!r}")
+                self.assertEqual(sum(1 for e in res.events if isinstance(e, TurnCompletedEvent)), 1)
+
+        # Positive cases: simple eligible discovery, plus Jain & spicy satisfied.
+        eligible_cases = [
+            ("Vegetarian meals under ₹300.", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res(good_dishes)),
+            ("spicy jain meals under ₹300", sample_profile(diet="jain", city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res([dish(1, jain=True, spice=4), dish(2, jain=True, spice=5), dish(3, jain=True, spice=4)])),
+        ]
+        for msg, prof, s_res, m_res in eligible_cases:
+            with self.subTest(eligible=msg):
+                exec_map = {"search_restaurants": s_res, "get_menu": m_res}
+                ex = FakeExecutor(lambda _u, name, _a, em=exec_map: em[name])
+                llm = ScriptedLLM(
+                    [
+                        CompletionResult(tool_calls=[ToolCall(id="c1", name="search_restaurants", arguments={})]),
+                        CompletionResult(tool_calls=[ToolCall(id="c2", name="get_menu", arguments={"restaurant_id": "R017"})]),
+                        CompletionResult(text="Verified options listed."),
+                    ]
+                )
+                res = await GenieOrchestrator(llm, ex).run_turn(sample_ctx(msg, profile=prof))
+                self.assertIsNone(llm.calls[0]["tool_choice"])
+                self.assertIsNone(llm.calls[1]["tool_choice"])
+                self.assertEqual(llm.calls[2]["tool_choice"], "none")
+                self.assertEqual((res.outcome, res.response_mode), ("final_answer", "read_only"))
+                self.assertEqual(sum(1 for e in res.events if isinstance(e, TurnCompletedEvent)), 1)
+
+        # Unexpected tool call emitted during tool-disabled synthesis is blocked without execution.
+        exec_map_ok = {"search_restaurants": make_search_res(), "get_menu": make_menu_res(good_dishes)}
+        ex_unexp = FakeExecutor(lambda _u, name, _a: exec_map_ok[name])
+        llm_unexp = ScriptedLLM(
+            [
+                CompletionResult(tool_calls=[ToolCall(id="c1", name="search_restaurants", arguments={})]),
+                CompletionResult(tool_calls=[ToolCall(id="c2", name="get_menu", arguments={"restaurant_id": "R017"})]),
+                CompletionResult(tool_calls=[ToolCall(id="c3", name="search_restaurants", arguments={"cuisine": "Street Food"})]),
+            ]
+        )
+        res_unexp = await GenieOrchestrator(llm_unexp, ex_unexp).run_turn(
+            sample_ctx("Vegetarian meals under ₹300.", profile=sample_profile(city="Pune", allergens=(), budget_max=None))
+        )
+        self.assertEqual(llm_unexp.calls[2]["tool_choice"], "none")
+        self.assertEqual([i[1] for i in ex_unexp.invocations], ["search_restaurants", "get_menu"])
+        self.assertEqual(res_unexp.tool_call_count, 2)
+        self.assertEqual((res_unexp.outcome, res_unexp.response_mode, res_unexp.error_category), ("provider_error", "read_only", "UNEXPECTED_TOOL_CALL"))
+        self.assertEqual(sum(1 for e in res_unexp.events if isinstance(e, TurnCompletedEvent)), 1)
+
+        # Provider error during final synthesis fails safely without retries.
+        ex_err = FakeExecutor(lambda _u, name, _a: exec_map_ok[name])
+        llm_err = ScriptedLLM(
+            [
+                CompletionResult(tool_calls=[ToolCall(id="c1", name="search_restaurants", arguments={})]),
+                CompletionResult(tool_calls=[ToolCall(id="c2", name="get_menu", arguments={"restaurant_id": "R017"})]),
+                LLMError("RATE_LIMITED", "Rate limit reached.", retry_after=15.0),
+            ]
+        )
+        res_err = await GenieOrchestrator(llm_err, ex_err).run_turn(
+            sample_ctx("Vegetarian meals under ₹300.", profile=sample_profile(city="Pune", allergens=(), budget_max=None))
+        )
+        self.assertEqual(len(llm_err.calls), 3)
+        self.assertEqual(llm_err.calls[2]["tool_choice"], "none")
+        self.assertEqual((res_err.outcome, res_err.response_mode, res_err.error_category), ("provider_error", "read_only", "RATE_LIMITED"))
+        self.assertEqual(sum(1 for e in res_err.events if isinstance(e, TurnCompletedEvent)), 1)
 
     async def test_cancellation_propagates_cleanly(self):
         async def cancelled_exec(_u, _t, _a):
@@ -805,8 +1141,10 @@ class TestAgentOrchestratorIntegration(unittest.IsolatedAsyncioTestCase):
             await engine.dispose()
 
     async def asyncSetUp(self):
-        self.clock = patch("app.services.availability.datetime")
-        self.clock.start().now.return_value = NOON
+        # Order availability also receives the DB timestamp. Fix only the IST
+        # opening-hours clock, leaving consent and expiry on PostgreSQL time.
+        self.clock = patch("app.services.availability.resolve_ist_now", return_value=NOON)
+        self.clock.start()
         self.addCleanup(self.clock.stop)
         self.executor = InProcessMCPExecutor()
 
@@ -1051,6 +1389,191 @@ class TestAgentOrchestratorIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res_bad.tool_records[0].error_code, "CONFIRMATION_INVALID")
         self.assertEqual(fp_1 != fp_2, True)
         self.assertGreater(total_1, 0)
+
+    async def test_zero_cost_pune_veg_under_300_three_completion_discovery(self):
+        uid, profile = await self._create_user(diet="veg", allergens=[], city="Pune", budget=None)
+        final_reply = (
+            "From Masala Kitchen 17 (R017, Pune, open 10:00-23:00; ETA is estimated), "
+            "here are vegetarian dishes under ₹300 (per-dish prices): "
+            "Kadai Paneer (Special) (D0412) — ₹228, Aloo Paratha (Combo) (D0422) — ₹228, "
+            "and Chole Bhature (Combo) (D0410) — ₹228."
+        )
+        llm = ScriptedLLM(
+            [
+                CompletionResult(
+                    tool_calls=[
+                        ToolCall(
+                            id="disc-1",
+                            name="search_restaurants",
+                            arguments={"city": "Pune", "open_only": True, "veg_safe": True},
+                        )
+                    ],
+                    usage=UsageStats(prompt_tokens=1200, completion_tokens=140, total_tokens=1340),
+                ),
+                CompletionResult(
+                    tool_calls=[
+                        ToolCall(
+                            id="disc-2",
+                            name="get_menu",
+                            arguments={"restaurant_id": "R017", "veg_only": True, "max_price": 300},
+                        )
+                    ],
+                    usage=UsageStats(prompt_tokens=1600, completion_tokens=160, total_tokens=1760),
+                ),
+                CompletionResult(
+                    text=final_reply,
+                    usage=UsageStats(prompt_tokens=2130, completion_tokens=180, total_tokens=2310),
+                ),
+            ]
+        )
+        res = await GenieOrchestrator(llm, self.executor).run_turn(
+            AgentContext(user_id=uid, profile=profile, user_message="Vegetarian meals under ₹300.")
+        )
+        self.assertEqual(len(llm.calls), 3)
+        self.assertIsNone(llm.calls[0]["tool_choice"])
+        self.assertIsNone(llm.calls[1]["tool_choice"])
+        self.assertEqual(llm.calls[2]["tool_choice"], "none")
+        self.assertEqual(res.outcome, "final_answer")
+        self.assertEqual(res.response_mode, "read_only")
+        self.assertEqual(res.tool_call_count, 2)
+        self.assertEqual(res.final_text, final_reply)
+        self.assertEqual(sum(1 for e in res.events if isinstance(e, TurnCompletedEvent)), 1)
+        self.assertFalse(
+            any(isinstance(e, (CartUpdatedEvent, ConfirmationCreatedEvent, OrderUpdatedEvent)) for e in res.events)
+        )
+
+        # Verify compacted search_restaurants result seen by completion #2.
+        search_msg = next(m for m in llm.calls[1]["messages"] if isinstance(m, ToolResultMessage) and m.name == "search_restaurants")
+        search_payload = json.loads(search_msg.content)
+        self.assertEqual(search_payload["total_count"], 19)
+        self.assertEqual(search_payload["returned_count"], 5)
+        self.assertTrue(search_payload["truncated"])
+        self.assertTrue(all(r["city"] == "Pune" and r["is_open"] is True for r in search_payload["restaurants"]))
+        self.assertTrue(all("eta_source" not in r and "description" not in r for r in search_payload["restaurants"]))
+        self.assertIn("R017", {r["id"] for r in search_payload["restaurants"]})
+
+        # Verify compacted, price-filtered get_menu result seen by completion #3.
+        menu_msg = next(m for m in llm.calls[2]["messages"] if isinstance(m, ToolResultMessage) and m.name == "get_menu")
+        menu_payload = json.loads(menu_msg.content)
+        self.assertEqual(menu_payload["restaurant"]["id"], "R017")
+        self.assertEqual(menu_payload["restaurant"]["city"], "Pune")
+        self.assertEqual(menu_payload["total_count"], 11)
+        self.assertEqual(menu_payload["returned_count"], 8)
+        self.assertTrue(menu_payload["truncated"])
+        dishes = menu_payload["dishes"]
+        self.assertTrue(all(d["veg_type"] == "veg" and d["price"] <= 300 and "prep_minutes" not in d for d in dishes))
+        self.assertEqual(dishes, sorted(dishes, key=lambda d: (d["price"], -d["rating"], d["id"])))
+        by_id = {d["id"]: d for d in dishes}
+        self.assertEqual((by_id["D0412"]["name"], by_id["D0412"]["price"]), ("Kadai Paneer (Special)", 228))
+        self.assertEqual((by_id["D0422"]["name"], by_id["D0422"]["price"]), ("Aloo Paratha (Combo)", 228))
+        self.assertEqual((by_id["D0410"]["name"], by_id["D0410"]["price"]), ("Chole Bhature (Combo)", 228))
+
+        # Verify closed restaurant menu disclosure and cross-city default enforcement.
+        closed_res = await self.executor.execute(uid, "get_menu", {"restaurant_id": "R065", "veg_only": True})
+        self.assertTrue(closed_res.ok)
+        closed_model = json.loads(closed_res.model_payload_json)
+        self.assertFalse(closed_model["restaurant"]["is_open"])
+        self.assertEqual(closed_model["restaurant"]["city"], "Pune")
+
+        default_city_res = await self.executor.execute(uid, "search_restaurants", {"open_only": True})
+        self.assertTrue(all(r["city"] == "Pune" for r in json.loads(default_city_res.model_payload_json)["restaurants"]))
+        mumbai_res = await self.executor.execute(uid, "search_restaurants", {"city": "Mumbai", "open_only": True})
+        self.assertTrue(all(r["city"] == "Mumbai" for r in json.loads(mumbai_res.model_payload_json)["restaurants"]))
+
+        # Verify zero commerce mutations persisted.
+        async with get_session_factory()() as session:
+            self.assertEqual((await session.execute(select(Cart).where(Cart.user_id == uid))).scalars().all(), [])
+            self.assertEqual((await session.execute(select(OrderConfirmation).where(OrderConfirmation.user_id == uid))).scalars().all(), [])
+            self.assertEqual((await session.execute(select(Order).where(Order.user_id == uid))).scalars().all(), [])
+
+    async def test_closed_and_out_of_hours_restaurants_reject_order_preview(self):
+        # Equal open/close hours ("00:00-00:00") must fail closed, never act as 24h.
+        self.assertFalse(is_restaurant_open(True, "00:00-00:00", now=NOON))
+        uid, _ = await self._create_user(diet="veg", allergens=[], city="Bengaluru", budget=500)
+        engine = create_async_engine(self.test_url)
+        try:
+            async with async_sessionmaker(engine).begin() as session:
+                await verify_target(session)
+                session.add_all(
+                    [
+                        Restaurant(
+                            id="R903",
+                            name="Dinner Only Kitchen",
+                            city="Bengaluru",
+                            cuisine="South Indian",
+                            description="Synthetic out-of-hours fixture.",
+                            rating=4.2,
+                            price_band=2,
+                            lat=12.97,
+                            lng=77.59,
+                            open_hours="18:00-22:00",
+                            is_open=True,
+                        ),
+                        Restaurant(
+                            id="R904",
+                            name="Closed Kitchen",
+                            city="Bengaluru",
+                            cuisine="South Indian",
+                            description="Synthetic closed fixture.",
+                            rating=4.2,
+                            price_band=2,
+                            lat=12.97,
+                            lng=77.59,
+                            open_hours="10:00-23:00",
+                            is_open=False,
+                        ),
+                    ]
+                )
+                await session.flush()
+                session.add_all(
+                    [
+                        Dish(
+                            id="D9011",
+                            name="Late Dosa",
+                            restaurant_id="R903",
+                            veg_type=VegTypeEnum.VEG,
+                            jain_friendly=False,
+                            spice_level=2,
+                            price=200,
+                            prep_minutes=15,
+                            rating=4.0,
+                        ),
+                        Dish(
+                            id="D9012",
+                            name="Closed Idli",
+                            restaurant_id="R904",
+                            veg_type=VegTypeEnum.VEG,
+                            jain_friendly=False,
+                            spice_level=1,
+                            price=150,
+                            prep_minutes=12,
+                            rating=4.0,
+                        ),
+                    ]
+                )
+
+            for rid, did, snap_price in (("R903", "D9011", 200), ("R904", "D9012", 150)):
+                async with async_sessionmaker(engine).begin() as session:
+                    await verify_target(session)
+                    await session.execute(delete(CartItem).where(CartItem.cart_id.in_(select(Cart.id).where(Cart.user_id == uid))))
+                    await session.execute(delete(Cart).where(Cart.user_id == uid))
+                    cart = Cart(user_id=uid, restaurant_id=rid, version=1)
+                    session.add(cart)
+                    await session.flush()
+                    session.add(CartItem(cart_id=cart.id, dish_id=did, quantity=1, unit_price_snapshot=snap_price))
+                async with get_session_factory()() as session:
+                    with self.assertRaises(Exception) as caught:
+                        await preview_order(session, uid, OrderPreviewRequest())
+                self.assertEqual(getattr(caught.exception, "code", None), "RESTAURANT_CLOSED")
+                self.assertEqual(getattr(caught.exception, "status_code", None), 409)
+        finally:
+            async with async_sessionmaker(engine).begin() as session:
+                await verify_target(session)
+                await session.execute(delete(CartItem).where(CartItem.cart_id.in_(select(Cart.id).where(Cart.user_id == uid))))
+                await session.execute(delete(Cart).where(Cart.user_id == uid))
+                await session.execute(delete(Dish).where(Dish.id.in_(("D9011", "D9012"))))
+                await session.execute(delete(Restaurant).where(Restaurant.id.in_(("R903", "R904"))))
+            await engine.dispose()
 
     async def _place_real_order_for_user(self, uid, profile, *, dish_id, qty):
         llm1 = ScriptedLLM(

@@ -1001,3 +1001,32 @@ class TestLLMClient(unittest.IsolatedAsyncioTestCase):
         self.assertIn("category=AUTHENTICATION", joined)
         for secret in (TEST_KEY, BODY_MARKER, "Bearer"):
             self.assertNotIn(secret, joined)
+
+    async def test_tool_choice_none_and_invalid_tool_choice_rejected(self):
+        async def responder(request):
+            return httpx.Response(
+                200, json=completion(content="Final grounded recommendation.")
+            )
+
+        client = self.client(responder)
+        result = await client.complete(
+            self.messages(), tools=manifest(), tool_choice="none"
+        )
+        self.assertEqual(result.text, "Final grounded recommendation.")
+        payload = json.loads(self.recorder.requests[-1].content.decode("utf-8"))
+        self.assertEqual(payload["tool_choice"], "none")
+        self.assertEqual(
+            [t["function"]["name"] for t in payload["tools"]],
+            ["search_restaurants", "get_menu"],
+        )
+
+        # Without tools, tool_choice='none' omits both fields cleanly.
+        await client.complete(self.messages(), tools=None, tool_choice="none")
+        no_tools_payload = json.loads(self.recorder.requests[-1].content.decode("utf-8"))
+        self.assertNotIn("tools", no_tools_payload)
+        self.assertNotIn("tool_choice", no_tools_payload)
+
+        with self.assertRaises(ValueError):
+            await client.complete(
+                self.messages(), tools=manifest(), tool_choice="required"  # type: ignore[arg-type]
+            )

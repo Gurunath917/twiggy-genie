@@ -98,8 +98,10 @@ class ScriptedChatLLM:
         self.calls = []
         self.closed = False
 
-    async def complete(self, messages, *, tools=None):
-        self.calls.append({"messages": list(messages), "tools": list(tools or [])})
+    async def complete(self, messages, *, tools=None, tool_choice=None):
+        self.calls.append(
+            {"messages": list(messages), "tools": list(tools or []), "tool_choice": tool_choice}
+        )
         if not self.responses:
             raise AssertionError("ScriptedChatLLM ran out of responses.")
         item = self.responses.pop(0)
@@ -215,8 +217,10 @@ class TestChatAPI(unittest.IsolatedAsyncioTestCase):
             await engine.dispose()
 
     async def asyncSetUp(self):
-        self.clock = patch("app.services.availability.datetime")
-        self.clock.start().now.return_value = NOON
+        # Order availability also receives the DB timestamp. Fix only the IST
+        # opening-hours clock, leaving consent and expiry on PostgreSQL time.
+        self.clock = patch("app.services.availability.resolve_ist_now", return_value=NOON)
+        self.clock.start()
         self.addCleanup(self.clock.stop)
         self.app = create_app()
         self.app.state.chat_guard = ChatConcurrencyGuard()

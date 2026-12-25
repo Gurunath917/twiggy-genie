@@ -44,9 +44,38 @@ EXPECTED_TOOL_NAMES = frozenset(
     }
 )
 
-MAX_RESTAURANTS_IN_MODEL_RESULT = 15
-MAX_DISHES_IN_MODEL_RESULT = 25
+MAX_RESTAURANTS_IN_MODEL_RESULT = 5
+MAX_DISHES_IN_MODEL_RESULT = 8
 MAX_EVENTS_IN_MODEL_RESULT = 20
+
+# Model-facing discovery allowlists keep token usage bounded while leaving the
+# authoritative ``structured`` payloads (and REST/MCP contracts) untouched.
+_MODEL_RESTAURANT_FIELDS = frozenset(
+    {
+        "id",
+        "name",
+        "city",
+        "cuisine",
+        "rating",
+        "price_band",
+        "is_open",
+        "open_hours",
+        "eta_minutes",
+        "eta_is_estimated",
+    }
+)
+_MODEL_DISH_FIELDS = frozenset(
+    {
+        "id",
+        "name",
+        "price",
+        "veg_type",
+        "allergens",
+        "jain_friendly",
+        "spice_level",
+        "rating",
+    }
+)
 
 # Synthetic protocol version label for in-process ServerRequestContext only.
 _IN_PROCESS_PROTOCOL_VERSION = "2025-11-25"
@@ -132,9 +161,15 @@ def _project_success(
     """Re-validate allowlisted tool outputs and apply quota-safe truncation."""
     if tool_name == "search_restaurants":
         validated = SearchResults.model_validate(raw_structured)
-        all_rows = [item.model_dump(mode="json") for item in validated.restaurants]
-        total = len(all_rows)
-        shown = all_rows[:MAX_RESTAURANTS_IN_MODEL_RESULT]
+        ordered_restaurants = sorted(
+            validated.restaurants, key=lambda item: (-item.rating, item.id)
+        )
+        total = len(ordered_restaurants)
+        shown_models = ordered_restaurants[:MAX_RESTAURANTS_IN_MODEL_RESULT]
+        shown = [
+            item.model_dump(mode="json", include=_MODEL_RESTAURANT_FIELDS)
+            for item in shown_models
+        ]
         truncated = total > len(shown)
         model_obj: dict[str, Any] = {
             "restaurants": shown,
@@ -144,15 +179,23 @@ def _project_success(
         }
         if truncated:
             model_obj["truncation_note"] = (
-                "Showing a filtered subset; additional matching restaurants exist."
+                "Partial subset; additional matching restaurants exist."
             )
         structured = validated.model_dump(mode="json")
         summary = {"count": total, "returned": len(shown), "truncated": truncated}
     elif tool_name == "get_menu":
         validated = MenuDetails.model_validate(raw_structured)
-        all_dishes = [item.model_dump(mode="json") for item in validated.dishes]
-        total = len(all_dishes)
-        shown = all_dishes[:MAX_DISHES_IN_MODEL_RESULT]
+        # Sort by price ascending (then rating desc, id asc) so truncating the
+        # model-facing shortlist never hides affordable options behind Dish ID order.
+        ordered_dishes = sorted(
+            validated.dishes, key=lambda item: (item.price, -item.rating, item.id)
+        )
+        total = len(ordered_dishes)
+        shown_models = ordered_dishes[:MAX_DISHES_IN_MODEL_RESULT]
+        shown = [
+            item.model_dump(mode="json", include=_MODEL_DISH_FIELDS)
+            for item in shown_models
+        ]
         truncated = total > len(shown)
         model_obj = {
             "restaurant": validated.restaurant.model_dump(mode="json"),
@@ -163,8 +206,7 @@ def _project_success(
         }
         if truncated:
             model_obj["truncation_note"] = (
-                "Showing a filtered subset; do not claim no compatible dishes exist "
-                "solely because this subset is partial."
+                "Partial subset; do not claim no compatible dishes exist from this subset."
             )
         structured = validated.model_dump(mode="json")
         summary = {

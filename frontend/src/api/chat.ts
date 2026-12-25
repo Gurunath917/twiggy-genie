@@ -553,6 +553,9 @@ export function getChatErrorMessage(code: string, status?: number): string {
     case "SERVICE_UNAVAILABLE":
     case "DATABASE_UNAVAILABLE":
       return "Genie is temporarily unavailable. You can still browse kitchens, menus, your basket, and orders normally.";
+    case "NOT_FOUND":
+    case "METHOD_NOT_ALLOWED":
+      return "Genie is temporarily unavailable. You can still browse kitchens and manage your basket.";
     case "INVALID_RESPONSE":
     case "STREAM_INTERRUPTED":
     case "TRUNCATED":

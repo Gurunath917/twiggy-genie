@@ -23,7 +23,7 @@ import math
 from collections.abc import AsyncIterator, Sequence
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from pydantic import SecretStr, ValidationError
@@ -367,7 +367,10 @@ class LLMClient:
         tools: Sequence[ToolSpec] | None,
         *,
         stream: bool,
+        tool_choice: Literal["auto", "none"] | None = None,
     ) -> bytes:
+        if tool_choice not in (None, "auto", "none"):
+            raise ValueError("tool_choice must be 'auto', 'none', or None.")
         payload: dict[str, Any] = {
             "model": self._model,
             "messages": serialize_chat_messages(list(messages)),
@@ -375,7 +378,7 @@ class LLMClient:
         }
         if tools:
             payload["tools"] = serialize_tool_specs(list(tools))
-            payload["tool_choice"] = "auto"
+            payload["tool_choice"] = "auto" if tool_choice is None else tool_choice
         if stream:
             payload["stream"] = True
         return json.dumps(
@@ -387,10 +390,13 @@ class LLMClient:
         messages: Sequence[ChatMessage],
         *,
         tools: Sequence[ToolSpec] | None = None,
+        tool_choice: Literal["auto", "none"] | None = None,
     ) -> CompletionResult:
         """Perform one non-streamed chat completion and validate it."""
         headers = self._request_headers(accept="application/json")
-        body_bytes = self._payload_bytes(messages, tools, stream=False)
+        body_bytes = self._payload_bytes(
+            messages, tools, stream=False, tool_choice=tool_choice
+        )
         client = self._ensure_client()
         timeout = httpx.Timeout(self._timeout_seconds)
         try:
