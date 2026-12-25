@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -13,6 +13,130 @@ PROJECT_ROOT = BACKEND_DIR.parent
 
 _ALLOWED_LOG_LEVELS = {"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"}
 _ALLOWED_JWT_ALGORITHMS = {"HS256"}
+_LLM_PLACEHOLDER_MARKERS = (
+    "replace-with",
+    "placeholder",
+    "example",
+    "changeme",
+    "your-groq-api-key",
+    "your-api-key",
+)
+
+
+def normalize_llm_api_key(value: object) -> str | None:
+    """Normalize an LLM API key, treating blank and placeholder values as missing."""
+    if value is None:
+        return None
+    if isinstance(value, SecretStr):
+        return normalize_llm_api_key(value.get_secret_value())
+    if not isinstance(value, str):
+        raise ValueError("GROQ_API_KEY must be a string.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError("GROQ_API_KEY must not contain control characters.")
+    stripped = value.strip()
+    if not stripped:
+        return None
+    lowered = stripped.lower()
+    if any(marker in lowered for marker in _LLM_PLACEHOLDER_MARKERS):
+        return None
+    return stripped
+
+
+def validate_llm_base_url(value: object, *, allow_loopback_http: bool = False) -> str:
+    """Validate the configured LLM provider base URL."""
+    if not isinstance(value, str):
+        raise ValueError("LLM_BASE_URL must be a string.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError("LLM_BASE_URL must not contain control characters.")
+    candidate = value.strip()
+    if not candidate or any(ch.isspace() for ch in candidate):
+        raise ValueError("LLM_BASE_URL must be a non-empty URL without whitespace.")
+    parsed = urlparse(candidate)
+    if not parsed.netloc or not parsed.hostname:
+        raise ValueError("LLM_BASE_URL must include a host.")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("LLM_BASE_URL must have a valid TCP port (1-65535).") from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError("LLM_BASE_URL must have a valid TCP port (1-65535).")
+    if parsed.username or parsed.password:
+        raise ValueError("LLM_BASE_URL must not embed credentials.")
+    if parsed.query or parsed.fragment:
+        raise ValueError("LLM_BASE_URL must not include a query string or fragment.")
+    if parsed.scheme == "https":
+        pass
+    elif (
+        parsed.scheme == "http"
+        and allow_loopback_http
+        and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+    ):
+        # Loopback HTTP is permitted strictly for explicitly controlled tests.
+        pass
+    else:
+        raise ValueError(
+            "LLM_BASE_URL must use https (loopback http is allowed only in test environment)."
+        )
+    return candidate.rstrip("/")
+
+
+def validate_llm_model(value: object) -> str:
+    """Validate the configured LLM model identifier."""
+    if not isinstance(value, str):
+        raise ValueError("LLM_MODEL must be a string.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError("LLM_MODEL must not contain control characters.")
+    stripped = value.strip()
+    if not stripped or len(stripped) > 128:
+        raise ValueError("LLM_MODEL must be a non-empty model identifier (max 128 chars).")
+    if any(ch.isspace() for ch in stripped):
+        raise ValueError("LLM_MODEL must not contain whitespace or control characters.")
+    return stripped
+
+
+def validate_llm_timeout_seconds(value: object) -> float:
+    """Strictly validate LLM timeout seconds before numeric coercion."""
+    if isinstance(value, bool):
+        raise ValueError("LLM_TIMEOUT_SECONDS must be a positive finite number, not a boolean.")
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("LLM_TIMEOUT_SECONDS must be a positive finite number.")
+        try:
+            num = float(stripped)
+        except ValueError as exc:
+            raise ValueError("LLM_TIMEOUT_SECONDS must be a positive finite number.") from exc
+    elif isinstance(value, (int, float)):
+        try:
+            num = float(value)
+        except OverflowError as exc:
+            raise ValueError("LLM_TIMEOUT_SECONDS must be a positive finite number.") from exc
+    else:
+        raise ValueError("LLM_TIMEOUT_SECONDS must be a positive finite number.")
+    if not math.isfinite(num) or num <= 0 or num > 300.0:
+        raise ValueError("LLM_TIMEOUT_SECONDS must be a finite number between 0 and 300.")
+    return num
+
+
+def validate_llm_max_completion_tokens(value: object) -> int:
+    """Strictly validate max completion tokens before numeric coercion."""
+    if isinstance(value, bool):
+        raise ValueError("LLM_MAX_COMPLETION_TOKENS must be an integer, not a boolean.")
+    if isinstance(value, int):
+        num = value
+    elif isinstance(value, str):
+        stripped = value.strip()
+        if not stripped or not (
+            stripped.isdigit()
+            or (stripped[0] in "+-" and len(stripped) > 1 and stripped[1:].isdigit())
+        ):
+            raise ValueError("LLM_MAX_COMPLETION_TOKENS must be an integer.")
+        num = int(stripped)
+    else:
+        raise ValueError("LLM_MAX_COMPLETION_TOKENS must be an integer.")
+    if num < 1 or num > 32768:
+        raise ValueError("LLM_MAX_COMPLETION_TOKENS must be between 1 and 32768.")
+    return num
 
 
 class Settings(BaseSettings):
@@ -41,6 +165,12 @@ class Settings(BaseSettings):
     jwt_ttl_seconds: int = Field(default=3600, ge=60)
     auth_rate_limit_register_per_min: int = Field(default=5, ge=1)
     auth_rate_limit_login_per_min: int = Field(default=10, ge=1)
+
+    groq_api_key: SecretStr | None = None
+    llm_base_url: str = "https://api.groq.com/openai/v1"
+    llm_model: str = "openai/gpt-oss-120b"
+    llm_timeout_seconds: float = Field(default=45.0, gt=0.0, le=300.0)
+    llm_max_completion_tokens: int = Field(default=1024, ge=1, le=32768)
 
     confirmation_ttl_seconds: int = 300
     sql_echo: bool = False
@@ -98,6 +228,40 @@ class Settings(BaseSettings):
         if not cleaned:
             raise ValueError("At least one valid CORS origin must be configured.")
         return cleaned
+
+    @field_validator("groq_api_key", mode="before")
+    @classmethod
+    def _normalize_groq_api_key(cls, value: object) -> object:
+        return normalize_llm_api_key(value)
+
+    @field_validator("llm_base_url", mode="before")
+    @classmethod
+    def _validate_llm_base_url(cls, value: object) -> str:
+        # Format/port/host checks run first; app_env-gated loopback enforcement
+        # runs in _enforce_llm_url_environment once app_env is available.
+        return validate_llm_base_url(value, allow_loopback_http=True)
+
+    @field_validator("llm_model", mode="before")
+    @classmethod
+    def _validate_llm_model(cls, value: object) -> str:
+        return validate_llm_model(value)
+
+    @field_validator("llm_timeout_seconds", mode="before")
+    @classmethod
+    def _validate_llm_timeout(cls, value: object) -> float:
+        return validate_llm_timeout_seconds(value)
+
+    @field_validator("llm_max_completion_tokens", mode="before")
+    @classmethod
+    def _validate_llm_max_tokens(cls, value: object) -> int:
+        return validate_llm_max_completion_tokens(value)
+
+    @model_validator(mode="after")
+    def _enforce_llm_url_environment(self) -> "Settings":
+        self.llm_base_url = validate_llm_base_url(
+            self.llm_base_url, allow_loopback_http=(self.app_env == "test")
+        )
+        return self
 
     def require_jwt_secret(self) -> str:
         """Return a validated strong JWT signing secret or fail safely."""

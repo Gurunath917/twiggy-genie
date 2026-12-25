@@ -29,6 +29,7 @@ _KV_SECRET_RE = re.compile(
     r"((?:password|passwd|api_key|apikey|jwt_secret|secret|token|authorization)\s*[=:]\s*)([^\s,;'\"}]+)",
     re.IGNORECASE,
 )
+_GROQ_API_KEY_RE = re.compile(r"\bgsk_[A-Za-z0-9_-]{20,}\b")
 _ACCESS_QUERY_RE = re.compile(r"(\S+\?)([^\s\"']+)")
 
 
@@ -61,6 +62,7 @@ def redact_sensitive_text(text: str) -> str:
     redacted = _ARGON2_RE.sub("[REDACTED_HASH]", redacted)
     redacted = _JSON_SECRET_RE.sub(r"\1[REDACTED]\3", redacted)
     redacted = _KV_SECRET_RE.sub(r"\1[REDACTED]", redacted)
+    redacted = _GROQ_API_KEY_RE.sub("[REDACTED_LLM_API_KEY]", redacted)
 
     try:
         settings = get_settings()
@@ -80,6 +82,10 @@ def redact_sensitive_text(text: str) -> str:
             jwt_val = settings.jwt_secret.get_secret_value()
             if jwt_val and jwt_val in redacted:
                 redacted = redacted.replace(jwt_val, "[REDACTED_JWT_SECRET]")
+        if settings.groq_api_key is not None:
+            groq_val = settings.groq_api_key.get_secret_value()
+            if groq_val and groq_val in redacted:
+                redacted = redacted.replace(groq_val, "[REDACTED_LLM_API_KEY]")
     except Exception:
         pass
 
