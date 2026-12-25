@@ -4,6 +4,7 @@ import { isAbortError, toFriendlyError } from "../api/errors";
 import { listOrdersApi } from "../api/orders";
 import type { OrderOut } from "../api/types";
 import { useAuth } from "../state/AuthContext";
+import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useCart } from "../state/CartContext";
 import { ORDER_STATUS_LABEL, ORDER_STATUS_TONE } from "../utils/constants";
 import { formatRupees } from "../utils/format";
@@ -22,6 +23,7 @@ function formatTimestamp(iso: string): string {
 }
 
 export function OrdersPage() {
+  useDocumentTitle("Your orders | Twiggy Genie");
   const { user } = useAuth();
   const { lastOrderUpdate } = useCart();
   const userId = user?.id ?? null;

@@ -483,7 +483,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
               ok: false,
               kind: "uncertain",
               message:
-                "We couldn't confirm whether that item was added. Your basket has been refreshed from the server.",
+                "We couldn't confirm whether that item was added. Your basket has been refreshed with the latest saved state.",
             };
           }
           const code = err instanceof ApiError ? err.code : "INTERNAL_ERROR";
@@ -515,7 +515,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
               ok: false,
               kind: "uncertain",
               message:
-                "We couldn't confirm the quantity update. Your basket has been refreshed from the server.",
+                "We couldn't confirm the quantity update. Your basket has been refreshed with the latest saved state.",
             };
           }
           const code = err instanceof ApiError ? err.code : "INTERNAL_ERROR";
@@ -543,7 +543,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
               ok: false,
               kind: "uncertain",
               message:
-                "We couldn't confirm the item removal. Your basket has been refreshed from the server.",
+                "We couldn't confirm the item removal. Your basket has been refreshed with the latest saved state.",
             };
           }
           const code = err instanceof ApiError ? err.code : "INTERNAL_ERROR";
@@ -578,7 +578,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
               ok: false,
               kind: "uncertain",
               message:
-                "We couldn't confirm clearing the basket. Your basket has been refreshed from the server.",
+                "We couldn't confirm clearing the basket. Your basket has been refreshed with the latest saved state.",
             };
           }
           const code = err instanceof ApiError ? err.code : "INTERNAL_ERROR";

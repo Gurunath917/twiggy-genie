@@ -26,6 +26,10 @@ export function AppShell() {
   const prefSummary = isAuth
     ? formatPreferenceSummary(user.profile)
     : "Dining preferences";
+  const mobileBasketLabel =
+    isAuth && itemCount > 0
+      ? `Basket, ${itemCount} ${itemCount === 1 ? "item" : "items"}`
+      : "Basket";
 
   const handleLogout = () => {
     logout();
@@ -50,7 +54,7 @@ export function AppShell() {
             </Link>
             <Link
               to="/preferences"
-              className="tg-city-link"
+              className={`tg-city-link ${!isAuth ? "is-signed-out" : ""}`.trim()}
               aria-label={`Dining city: ${cityLabel}. Edit preferences`}
             >
               <PinIcon />
@@ -73,7 +77,7 @@ export function AppShell() {
           <div className="tg-top-actions">
             <Link
               to="/preferences"
-              className="tg-pref-pill"
+              className={`tg-pref-pill ${!isAuth ? "tg-desk-only" : ""}`.trim()}
               aria-label={isAuth ? `Account and dining preferences: ${prefSummary}` : "Account and dining preferences"}
             >
               <UserIcon className="tg-pref-icon" />
@@ -81,6 +85,15 @@ export function AppShell() {
               <span className="tg-pref-text">{prefSummary}</span>
               <span className="tg-pref-mob-label" aria-hidden="true">Prefs</span>
             </Link>
+
+            {!isAuth && (
+              <Link
+                to="/login"
+                className="tg-btn tg-btn-primary tg-btn-pill tg-btn-sm tg-mob-only"
+              >
+                Sign in
+              </Link>
+            )}
 
             {isAuth ? (
               <Button variant="quiet" size="sm" className="tg-desk-only" onClick={handleLogout}>
@@ -120,7 +133,7 @@ export function AppShell() {
           <Link to="/preferences" className="tg-link">
             Preferences
           </Link>
-          {isAuth && (
+          {isAuth ? (
             <button
               type="button"
               onClick={handleLogout}
@@ -135,6 +148,10 @@ export function AppShell() {
             >
               Sign out
             </button>
+          ) : (
+            <Link to="/login" className="tg-link">
+              Sign in
+            </Link>
           )}
         </div>
       </footer>
@@ -148,7 +165,7 @@ export function AppShell() {
           <ChatIcon />
           <span>Ask Genie</span>
         </NavLink>
-        <NavLink to="/basket" className="tg-mob-link">
+        <NavLink to="/basket" className="tg-mob-link" aria-label={mobileBasketLabel}>
           <span className="tg-mob-icon-wrap">
             <BasketIcon />
             {isAuth && itemCount > 0 && (

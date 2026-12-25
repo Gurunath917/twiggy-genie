@@ -6,16 +6,19 @@
   align-items: center;
   gap: 8px;
   background: var(--color-surface);
-  border: 1.5px solid var(--color-border-strong);
+  border: 1.5px solid var(--color-border-control);
   border-radius: var(--radius-md);
   padding: 5px 5px 5px 14px;
   box-shadow: var(--shadow-sm);
   margin-bottom: var(--space-4);
   max-width: 540px;
+  transition: border-color var(--duration-btn) var(--ease-standard),
+    box-shadow var(--duration-btn) var(--ease-standard);
 }
 
 .tg-hero-crave:focus-within {
   border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-tint), var(--shadow-sm);
 }
 
 .tg-hero-crave-icon {
@@ -42,7 +45,7 @@
   display: inline-flex;
   align-items: center;
   text-decoration: none;
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-border-control);
   background: rgba(255, 255, 255, 0.9);
   color: var(--color-ink-soft);
   padding: 6px 13px;
@@ -50,15 +53,22 @@
   font-size: 0.82rem;
   font-weight: 500;
   min-height: 36px;
-  transition: border-color var(--duration-fast) var(--ease-standard),
-    background var(--duration-fast) var(--ease-standard),
-    color var(--duration-fast) var(--ease-standard);
+  transition: border-color var(--duration-select) var(--ease-standard),
+    background var(--duration-select) var(--ease-standard),
+    color var(--duration-select) var(--ease-standard),
+    transform var(--duration-btn) var(--ease-standard);
 }
 
-.tg-q-pill:hover {
-  border-color: var(--color-accent);
-  background: var(--color-accent-tint);
-  color: var(--color-accent-hover);
+@media (hover: hover) and (pointer: fine) {
+  .tg-q-pill:hover {
+    border-color: var(--color-accent);
+    background: var(--color-accent-tint);
+    color: var(--color-accent-hover);
+  }
+}
+
+.tg-q-pill:active {
+  transform: scale(0.975);
 }
 
 /* Interactive Cuisine Selector */
@@ -182,7 +192,7 @@
 }
 
 .tg-f-chip {
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-border-control);
   background: var(--color-surface);
   color: var(--color-ink-soft);
   padding: 6px 14px;
@@ -190,13 +200,20 @@
   font-size: 0.83rem;
   font-weight: 600;
   min-height: 38px;
-  transition: background var(--duration-fast) var(--ease-standard),
-    border-color var(--duration-fast) var(--ease-standard),
-    color var(--duration-fast) var(--ease-standard);
+  transition: background var(--duration-select) var(--ease-standard),
+    border-color var(--duration-select) var(--ease-standard),
+    color var(--duration-select) var(--ease-standard),
+    transform var(--duration-btn) var(--ease-standard);
 }
 
-.tg-f-chip:hover {
-  border-color: var(--color-border-strong);
+@media (hover: hover) and (pointer: fine) {
+  .tg-f-chip:hover {
+    border-color: var(--color-border-control-hover);
+  }
+}
+
+.tg-f-chip:active {
+  transform: scale(0.975);
 }
 
 .tg-f-chip[aria-pressed="true"] {
@@ -277,11 +294,24 @@
 }
 
 .tg-rest-media img {
-  transition: transform 240ms var(--ease-standard);
+  transition: transform var(--duration-card) var(--ease-standard);
 }
 
-.tg-rest-card:has(a.tg-card-link:hover) .tg-rest-media img {
-  transform: scale(1.025);
+.tg-rest-card {
+  transition: transform var(--duration-card) var(--ease-standard);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tg-rest-card:has(a.tg-card-link:hover) .tg-rest-media img {
+    transform: scale(1.03);
+  }
+  .tg-rest-card:has(a.tg-card-link:hover) .tg-rest-cta {
+    color: var(--color-accent);
+  }
+}
+
+.tg-rest-card:has(a.tg-card-link:active) {
+  transform: scale(0.992);
 }
 
 .tg-rest-card.is-closed .tg-rest-media img {
@@ -292,7 +322,7 @@
   position: absolute;
   top: 10px;
   left: 10px;
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   font-weight: 700;
   padding: 3px 9px;
   border-radius: var(--radius-xs);
@@ -460,11 +490,13 @@
   font-weight: 600;
   color: var(--color-ink-soft);
   margin-bottom: var(--space-4);
-  min-height: 38px;
+  min-height: 44px;
 }
 
-.tg-back-link:hover {
-  color: var(--color-accent-hover);
+@media (hover: hover) and (pointer: fine) {
+  .tg-back-link:hover {
+    color: var(--color-accent-hover);
+  }
 }
 
 .tg-menu-hero {
@@ -529,7 +561,7 @@
 
 .tg-menu-figure figcaption {
   margin-top: 4px;
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   color: var(--color-muted);
 }
 
@@ -629,9 +661,16 @@
   justify-content: space-between;
   align-items: flex-start;
   gap: 14px;
-  padding: 16px 0;
+  padding: 16px 6px;
   border-bottom: 1px solid var(--color-border);
   min-width: 0;
+  transition: background var(--duration-card) var(--ease-standard);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tg-dish-row:hover {
+    background: rgba(243, 238, 231, 0.42);
+  }
 }
 
 .tg-dish-row.is-closed-menu {
@@ -700,7 +739,7 @@
 }
 
 .tg-diet-label {
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   font-weight: 600;
   color: var(--color-ink-soft);
 }
@@ -796,7 +835,7 @@
 }
 
 .tg-order-boundary {
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   font-weight: 600;
   color: var(--color-muted);
   background: var(--color-surface-sand);
@@ -844,6 +883,7 @@
   }
   .tg-filter-secondary.is-open {
     display: flex;
+    animation: tg-enter-rise var(--duration-expand) var(--ease-standard) both;
   }
   .tg-menu-advanced {
     display: none;
@@ -852,6 +892,7 @@
   }
   .tg-menu-advanced.is-open {
     display: block;
+    animation: tg-enter-rise var(--duration-expand) var(--ease-standard) both;
   }
   .tg-primary-controls {
     width: 100%;
@@ -901,5 +942,12 @@
   .tg-primary-controls .tg-select-compact {
     max-width: none;
     width: 100%;
+  }
+}
+
+@media (pointer: coarse) {
+  .tg-q-pill,
+  .tg-f-chip {
+    min-height: 44px;
   }
 }

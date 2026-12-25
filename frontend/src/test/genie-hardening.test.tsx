@@ -253,7 +253,10 @@ describe("M7.4A targeted Genie integration hardening", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Stop response" }));
 
     expect(
-      await screen.findByText(/immediate basket refresh cannot prove an in-flight server action has finished/i),
+      await screen.findByText(/couldn't confirm whether the action finished/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/refresh may not show an action that is still processing/i),
     ).toBeInTheDocument();
     await waitFor(() => expect(cartGetCalls).toBe(2));
 

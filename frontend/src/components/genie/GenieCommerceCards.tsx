@@ -302,7 +302,7 @@ export function GeniePreviewReadyCard({
         </Link>
       </div>
       <p className="tg-hint" style={{ margin: "8px 0 0" }}>
-        Checkout checks your live basket and creates a fresh confirmation bound to its current version.
+        Checkout checks your live basket and creates a fresh order review before approval.
       </p>
     </section>
   );
@@ -333,7 +333,7 @@ export function GenieOrderCard({ entry }: { entry: GenieOrderUpdateItem }) {
             <strong className="tg-genie-struct-title">{heading}</strong>
           </div>
           <span className="tg-hint">
-            Ref <span className="mono">{order.id.slice(0, 8)}</span> · Kitchen{" "}
+            Order <span className="mono">#{order.id.slice(0, 8)}</span> · Kitchen{" "}
             <span className="mono">{order.restaurant_id}</span>
           </span>
         </div>

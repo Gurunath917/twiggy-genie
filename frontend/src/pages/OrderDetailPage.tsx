@@ -4,6 +4,7 @@ import { ApiError, isAbortError, toFriendlyError } from "../api/errors";
 import { cancelOrderApi, getOrderDetailApi } from "../api/orders";
 import type { OrderDetailResponse } from "../api/types";
 import { useAuth } from "../state/AuthContext";
+import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useCart } from "../state/CartContext";
 import { useToast } from "../state/ToastContext";
 import {
@@ -38,6 +39,7 @@ interface PlacementLocationState {
 }
 
 export function OrderDetailPage() {
+  useDocumentTitle("Order details | Twiggy Genie");
   const { id } = useParams<{ id: string }>();
   const location = useLocation();
   const navState = (location.state ?? {}) as PlacementLocationState;
@@ -248,7 +250,7 @@ export function OrderDetailPage() {
       {isVerifiedJustPlaced && (
         <div className="tg-callout tg-callout-safe" role="status">
           <span>
-            <strong>Order placed!</strong> Your order has been recorded and confirmed by the server.
+            <strong>Order placed!</strong> Your order has been recorded and confirmed.
           </span>
         </div>
       )}

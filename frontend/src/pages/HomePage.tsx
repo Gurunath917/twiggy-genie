@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useRestaurants } from "../hooks/useRestaurants";
+import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useAuth } from "../state/AuthContext";
 import { useGenie } from "../state/GenieContext";
 import { HERO_FOOD_ASSET } from "../utils/assets";
@@ -31,6 +32,7 @@ function buildUserKey(user: {
 }
 
 export function HomePage() {
+  useDocumentTitle("Twiggy Genie — Food for your table");
   const { status, user } = useAuth();
   const { stagePendingCraving } = useGenie();
   const navigate = useNavigate();
@@ -219,7 +221,7 @@ export function HomePage() {
                 <h2 id="matched-heading">Matched to your preferences</h2>
                 <p>
                   Live kitchens in <strong>{effectiveCity}</strong> screened against your saved{" "}
-                  {DIET_LABEL[user.profile.diet].toLowerCase()} profile. Ordering coming soon.
+                  {DIET_LABEL[user.profile.diet].toLowerCase()} profile. Browse menus and build your basket.
                 </p>
               </div>
               <Link to={directoryHref} className="tg-btn tg-btn-quiet tg-btn-sm">

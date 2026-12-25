@@ -25,13 +25,13 @@
   position: absolute;
   top: -5px;
   right: -10px;
-  min-width: 17px;
-  height: 17px;
+  min-width: 18px;
+  height: 18px;
   padding: 0 4px;
   border-radius: var(--radius-pill);
   background: var(--color-accent);
   color: #fff;
-  font-size: 0.66rem;
+  font-size: 0.7rem;
   font-weight: 700;
   display: grid;
   place-items: center;
@@ -59,9 +59,18 @@
   font-size: 1rem;
   display: grid;
   place-items: center;
+  transition: background var(--duration-btn) var(--ease-standard),
+    transform var(--duration-btn) var(--ease-standard);
 }
 
-.tg-qty-ctrl button:hover:not(:disabled) {
+@media (hover: hover) and (pointer: fine) {
+  .tg-qty-ctrl button:hover:not(:disabled) {
+    background: var(--color-accent-tint);
+  }
+}
+
+.tg-qty-ctrl button:active:not(:disabled) {
+  transform: scale(0.92);
   background: var(--color-accent-tint);
 }
 
@@ -147,7 +156,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 6px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
@@ -157,9 +166,12 @@
 }
 
 .tg-remove-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
   background: transparent;
   border: 0;
-  padding: 2px 4px;
+  padding: 6px 8px;
   font-size: 0.78rem;
   font-weight: 600;
   color: var(--color-muted);
@@ -167,8 +179,10 @@
   text-underline-offset: 2px;
 }
 
-.tg-remove-link:hover:not(:disabled) {
-  color: var(--color-err);
+@media (hover: hover) and (pointer: fine) {
+  .tg-remove-link:hover:not(:disabled) {
+    color: var(--color-err);
+  }
 }
 
 .tg-summary-card {
@@ -218,6 +232,7 @@
   border-radius: var(--radius-md);
   padding: var(--space-5);
   margin-top: var(--space-4);
+  animation: tg-enter-rise var(--duration-enter) var(--ease-standard) both;
 }
 
 .tg-consent-card.is-step2 {
@@ -280,13 +295,21 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   padding: var(--space-4) var(--space-5);
-  transition: border-color var(--duration-fast) var(--ease-standard),
-    box-shadow var(--duration-fast) var(--ease-standard);
+  transition: border-color var(--duration-card) var(--ease-standard),
+    box-shadow var(--duration-card) var(--ease-standard),
+    transform var(--duration-btn) var(--ease-standard);
 }
 
-.tg-order-card:hover {
-  border-color: var(--color-border-strong);
-  box-shadow: var(--shadow-sm);
+@media (hover: hover) and (pointer: fine) {
+  .tg-order-card:hover {
+    border-color: var(--color-border-control);
+    box-shadow: var(--shadow-sm);
+    transform: translateY(-1px);
+  }
+}
+
+.tg-order-card:active {
+  transform: scale(0.992);
 }
 
 .tg-order-card-main {
@@ -353,6 +376,8 @@
   border: 3px solid var(--color-safe-tint);
   margin-top: 2px;
   z-index: 1;
+  transition: background var(--duration-select) var(--ease-standard),
+    border-color var(--duration-select) var(--ease-standard);
 }
 
 .tg-timeline-dot.is-cancelled {
@@ -377,7 +402,7 @@
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 860px) {
   .tg-mob-checkout-bar {
     position: fixed;
     left: 0;
@@ -396,10 +421,29 @@
   .tg-has-mob-checkout {
     padding-bottom: calc(var(--mob-nav-h) + 124px + env(safe-area-inset-bottom, 0px));
   }
+}
+
+@media (max-width: 640px) {
   .tg-order-card-side {
     width: 100%;
     flex-direction: row;
     justify-content: space-between;
     align-items: center;
+  }
+}
+
+@media (pointer: coarse) {
+  .tg-qty-ctrl {
+    min-height: 44px;
+  }
+  .tg-qty-ctrl button {
+    width: 44px;
+    height: 44px;
+  }
+  .tg-add-btn {
+    min-height: 44px;
+  }
+  .tg-remove-link {
+    min-height: 44px;
   }
 }

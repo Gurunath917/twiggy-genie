@@ -29,12 +29,12 @@ export function GenieCompanionPanel({
   return (
     <aside className="tg-genie-companion" aria-label={hasItems ? "Current basket" : "Dining preferences"}>
       {loading && !cart ? (
-        <div className="tg-companion-card">
+        <div key="loading" className="tg-companion-card tg-companion-swap">
           <h2>Your basket</h2>
           <p className="tg-hint" style={{ margin: 0 }}>Checking your saved basket…</p>
         </div>
       ) : hasItems && cart && cart.restaurant ? (
-        <div className="tg-companion-card">
+        <div key="basket" className="tg-companion-card tg-companion-swap">
           <div className="tg-companion-head">
             <h2>Your basket</h2>
             <Badge tone={cart.restaurant.is_open ? "safe" : "err"}>
@@ -105,7 +105,7 @@ export function GenieCompanionPanel({
           </div>
         </div>
       ) : (
-        <div className="tg-companion-card">
+        <div key="prefs" className="tg-companion-card tg-companion-swap">
           <div className="tg-companion-head">
             <h2>Your table</h2>
             <Link to="/preferences" className="tg-link" style={{ fontSize: "0.8rem" }}>
@@ -156,7 +156,7 @@ export function GenieCompanionPanel({
           </Link>
         </div>
         <p className="tg-hint" style={{ margin: "10px 0 0" }}>
-          This view holds your visible conversation in memory only. Reloading clears the screen without removing saved server context.
+          This browser tab holds your visible conversation only. Reloading clears the screen without removing saved conversation context.
         </p>
       </div>
     </aside>

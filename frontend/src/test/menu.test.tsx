@@ -146,7 +146,7 @@ describe("Restaurant menu browsing, dietary honesty, and safety boundaries", () 
     expect(await screen.findByRole("heading", { name: "Monsoon Coastal Kitchen" })).toBeInTheDocument();
 
     // Closed & cross-city notices + honest dietary/cross-contamination messaging (no milestone jargon).
-    expect(screen.getByText(/currently closed in Asia\/Kolkata/i)).toBeInTheDocument();
+    expect(screen.getByText(/currently closed in India time \(IST\)/i)).toBeInTheDocument();
     expect(screen.getByText(/while your saved delivery city is/i)).toBeInTheDocument();
     expect(screen.getByText(/without changing your saved dietary and allergen restrictions/i)).toBeInTheDocument();
     expect(screen.getByText(/cannot guarantee zero cross-contamination/i)).toBeInTheDocument();

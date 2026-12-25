@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useRestaurants } from "../hooks/useRestaurants";
+import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useAuth } from "../state/AuthContext";
 import {
   DIET_LABEL,
@@ -37,6 +38,7 @@ function parsePriceBand(raw: string | null): number | null {
 }
 
 export function RestaurantsPage() {
+  useDocumentTitle("Browse kitchens | Twiggy Genie");
   const { status, user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -93,7 +95,7 @@ export function RestaurantsPage() {
     <Container className="tg-page">
       <PageHeading
         title="Discover kitchens"
-        description={`Browse kitchens across six cities filtered against your saved ${DIET_LABEL[user.profile.diet].toLowerCase()} profile. Ordering coming soon.`}
+        description={`Browse kitchens across six cities filtered against your saved ${DIET_LABEL[user.profile.diet].toLowerCase()} profile. Browse menus and add dishes to your basket.`}
       />
 
       <CuisineSelector

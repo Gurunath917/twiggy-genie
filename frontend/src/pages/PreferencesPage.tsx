@@ -1,4 +1,5 @@
 import { useAuth } from "../state/AuthContext";
+import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useToast } from "../state/ToastContext";
 import { DIET_LABEL } from "../utils/constants";
 import { formatRupees } from "../utils/format";
@@ -8,6 +9,7 @@ import { Spinner } from "../components/ui/Feedback";
 import { Container, PageHeading } from "../components/ui/Layout";
 
 export function PreferencesPage() {
+  useDocumentTitle("Dining preferences | Twiggy Genie");
   const { user, updateProfile } = useAuth();
   const { notify } = useToast();
 

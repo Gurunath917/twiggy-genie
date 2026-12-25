@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import type { AllergenCode, DishOut } from "../api/types";
 import { getCartApi } from "../api/cart";
 import { useRestaurantMenu } from "../hooks/useRestaurantMenu";
+import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useAuth } from "../state/AuthContext";
 import { useCart, type SwitchConflictInfo } from "../state/CartContext";
 import { useToast } from "../state/ToastContext";
@@ -120,6 +121,9 @@ export function RestaurantMenuPage() {
     },
     { enabled: isAuth, userKey },
   );
+
+  const menuTitleName = data.detail?.name ?? data.menuRestaurant?.name;
+  useDocumentTitle(menuTitleName ? `${menuTitleName} | Twiggy Genie` : "Kitchen menu | Twiggy Genie");
 
   const visibleDishes = useMemo(() => {
     const q = dishSearch.trim().toLowerCase();
@@ -391,7 +395,7 @@ export function RestaurantMenuPage() {
       {!effectiveOpen && (
         <div className="tg-callout tg-callout-warn" role="status">
           <span>
-            This kitchen is currently closed in Asia/Kolkata (IST) hours. Its menu is shown for browsing only.
+            This kitchen is currently closed in India time (IST) hours. Its menu is shown for browsing only.
           </span>
         </div>
       )}
@@ -414,7 +418,7 @@ export function RestaurantMenuPage() {
           {user.profile.budget !== null ? ` · Preferred budget ${formatRupees(user.profile.budget)} (flexible budget preference)` : ""}.
         </p>
         <p>
-          You can add more filters without changing your saved dietary and allergen restrictions. Filtering relies on catalog tags and cannot guarantee zero cross-contamination — confirm severe allergies directly with the kitchen.
+          You can add more filters without changing your saved dietary and allergen restrictions. Filtering relies on listed dish information and cannot guarantee zero cross-contamination — confirm severe allergies directly with the kitchen.
         </p>
       </section>
 

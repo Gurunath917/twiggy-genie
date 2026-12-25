@@ -145,6 +145,37 @@ dialog.tg-dialog::backdrop {
   }
 }
 
+@keyframes tg-enter-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tg-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes tg-panel-swap {
+  from {
+    opacity: 0.65;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -155,5 +186,23 @@ dialog.tg-dialog::backdrop {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+  .tg-rest-media img,
+  .tg-cuisine-img img,
+  .tg-btn:active,
+  .tg-starter-btn:active,
+  .tg-cuisine-card:hover,
+  .tg-cuisine-card:active,
+  .tg-order-card:hover,
+  .tg-order-card:active,
+  .tg-diet-card:active,
+  .tg-allergen-chip:active,
+  .tg-f-chip:active,
+  .tg-q-pill:active,
+  .tg-pref-pill:active,
+  .tg-mob-link:active,
+  .tg-qty-ctrl button:active,
+  .tg-rest-card:has(a.tg-card-link:active) {
+    transform: none !important;
   }
 }

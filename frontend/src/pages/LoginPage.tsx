@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { isAbortError, toFriendlyError } from "../api/errors";
 import { useAuth } from "../state/AuthContext";
+import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useToast } from "../state/ToastContext";
 import { getCuisineAsset } from "../utils/assets";
 import { getSafeRedirectPath } from "../utils/safePath";
@@ -14,13 +15,11 @@ interface LocationState {
   from?: string;
 }
 
-const LOGIN_ASIDE_POINTS = [
-  "Instant access to your saved city & dietary filters",
-  "Consistent allergen checks across every kitchen menu",
-  "Whole-rupee prices and flexible budget guidance",
-] as const;
+const LOGIN_ASIDE_COPY =
+  "Pick up right where you left off with kitchens matched to your saved city, diet, and allergen rules.";
 
 export function LoginPage() {
+  useDocumentTitle("Sign in | Twiggy Genie");
   const { login, sessionNotice, clearSessionNotice } = useAuth();
   const { notify } = useToast();
   const navigate = useNavigate();
@@ -80,8 +79,7 @@ export function LoginPage() {
       imageWidth={asideAsset.width}
       imageHeight={asideAsset.height}
       asideHeading="Your preferences, ready when you are."
-      asideCopy="Pick up right where you left off with kitchens matched to your saved city, diet, and allergen rules."
-      asidePoints={LOGIN_ASIDE_POINTS}
+      asideCopy={LOGIN_ASIDE_COPY}
     >
       <h1>Welcome back to your table.</h1>
       <p className="tg-auth-sub">Sign in to discover kitchens matched to how you eat.</p>

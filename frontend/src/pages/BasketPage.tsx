@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { ApiError, toFriendlyError } from "../api/errors";
 import { previewOrderApi } from "../api/orders";
 import { useAuth } from "../state/AuthContext";
+import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useCart } from "../state/CartContext";
 import { useToast } from "../state/ToastContext";
 import { formatRupees } from "../utils/format";
@@ -14,6 +15,7 @@ import { EmptyState, ErrorState, Skeleton } from "../components/ui/Feedback";
 import { Container, PageHeading } from "../components/ui/Layout";
 
 export function BasketPage() {
+  useDocumentTitle("Your basket | Twiggy Genie");
   const { user } = useAuth();
   const {
     cart,
@@ -315,7 +317,7 @@ export function BasketPage() {
             <span className="num">{formatRupees(cart.subtotal)}</span>
           </div>
           <p className="tg-hint" style={{ margin: "6px 0 16px" }}>
-            No delivery fee, taxes, or discounts are charged in this ordering catalog. Final totals and travel time are confirmed on the next screen.
+            No delivery fee, taxes, or discounts are charged here. Final totals and travel time are confirmed on the next screen.
           </p>
 
           <Button

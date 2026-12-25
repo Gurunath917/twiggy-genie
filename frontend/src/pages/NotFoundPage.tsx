@@ -1,8 +1,10 @@
 import { Link } from "react-router-dom";
+import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { EmptyState } from "../components/ui/Feedback";
 import { Container } from "../components/ui/Layout";
 
 export function NotFoundPage() {
+  useDocumentTitle("Page not found | Twiggy Genie");
   return (
     <Container className="tg-page">
       <EmptyState

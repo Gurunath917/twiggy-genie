@@ -3,8 +3,9 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import type { AllergenCode, DatasetCity, DietType } from "../api/types";
 import { isAbortError, toFriendlyError } from "../api/errors";
 import { AccountCreatedSignInFailedError, useAuth } from "../state/AuthContext";
+import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useToast } from "../state/ToastContext";
-import { HERO_FOOD_ASSET } from "../utils/assets";
+import { getCuisineAsset } from "../utils/assets";
 import {
   ALLERGEN_LABEL,
   DIET_LABEL,
@@ -80,13 +81,11 @@ const DIET_CHOICES: readonly {
   },
 ];
 
-const REGISTER_ASIDE_POINTS = [
-  "Vegetarian, Egg, Non-veg, and Jain screening",
-  "Automatic allergen exclusions on every menu",
-  "Six cities across India with flexible budgets",
-] as const;
+const REGISTER_ASIDE_COPY =
+  "Save your dining preferences once and explore kitchens across six Indian cities filtered for how you eat.";
 
 export function RegisterPage() {
+  useDocumentTitle("Create account | Twiggy Genie");
   const { register } = useAuth();
   const { notify } = useToast();
   const navigate = useNavigate();
@@ -276,16 +275,16 @@ export function RegisterPage() {
       : "No allergens";
 
   const activeMeta = STEPS[step - 1];
+  const asideAsset = getCuisineAsset("Biryani")!;
 
   return (
     <AuthLayout
-      imageSrc={HERO_FOOD_ASSET.src}
-      imageAlt={HERO_FOOD_ASSET.alt}
-      imageWidth={HERO_FOOD_ASSET.width}
-      imageHeight={HERO_FOOD_ASSET.height}
+      imageSrc={asideAsset.src}
+      imageAlt={asideAsset.alt}
+      imageWidth={asideAsset.width}
+      imageHeight={asideAsset.height}
       asideHeading="Thoughtful meals, built around your plate."
-      asideCopy="Save your preferences once and browse kitchens matched to how you eat across six Indian cities."
-      asidePoints={REGISTER_ASIDE_POINTS}
+      asideCopy={REGISTER_ASIDE_COPY}
     >
       <p className="visually-hidden" role="status" aria-live="polite">
         {announcement}
@@ -293,10 +292,9 @@ export function RegisterPage() {
 
       <div className="tg-progress-wrap" aria-label="Account setup progress">
         <div className="tg-progress-meta">
-          <span className="tg-progress-current">
+          <span>
             Step {activeMeta.num} of 3 · {activeMeta.label}
           </span>
-          <span>{Math.round((step / 3) * 100)}%</span>
         </div>
         <ol className="tg-progress-track">
           {STEPS.map((item) => (
@@ -341,7 +339,7 @@ export function RegisterPage() {
           <h1 ref={headingRef} tabIndex={-1}>
             What fits your plate?
           </h1>
-          <p className="tg-auth-sub">Pick your dietary preference and home city.</p>
+          <p className="tg-auth-sub">Required — choose how we screen menus and your home city.</p>
         </>
       )}
       {step === 3 && (
@@ -377,7 +375,7 @@ export function RegisterPage() {
           <InputField
             id="reg-username"
             label="Username"
-            hint="3–64 lowercase letters, digits, '_', '.', or '-'"
+            hint="3–64 lowercase letters, digits, '_', '.', or '-' — not an email address."
             autoComplete="username"
             leadingIcon={<UserIcon />}
             required
@@ -498,20 +496,22 @@ export function RegisterPage() {
             </div>
           </fieldset>
 
-          <InputField
-            id="reg-budget"
-            label="Preferred budget (optional)"
-            hint="Flexible preference — lets you know if exceeded, never blocks ordering."
-            type="text"
-            inputMode="numeric"
-            prefix="₹"
-            placeholder="e.g. 300"
-            value={budgetText}
-            error={fieldErrors.budget}
-            onChange={(e) => setBudgetText(e.target.value)}
-          />
+          <div className="tg-auth-step3-section">
+            <InputField
+              id="reg-budget"
+              label="Preferred budget (optional)"
+              hint="Flexible preference — lets you know if exceeded, never blocks ordering."
+              type="text"
+              inputMode="numeric"
+              prefix="₹"
+              placeholder="e.g. 300"
+              value={budgetText}
+              error={fieldErrors.budget}
+              onChange={(e) => setBudgetText(e.target.value)}
+            />
+          </div>
 
-          <div style={{ marginBottom: "8px" }}>
+          <div className="tg-auth-step3-section" style={{ marginBottom: "8px" }}>
             <button
               type="button"
               className="tg-opt-toggle"
@@ -534,7 +534,7 @@ export function RegisterPage() {
               <InputField
                 id="reg-address"
                 label="Delivery address (optional)"
-                hint="Saved on the server only; not displayed back on profile reads."
+                hint="Saved securely for delivery; not shown again on your profile."
                 type="text"
                 maxLength={255}
                 value={addressLine}
@@ -557,7 +557,7 @@ export function RegisterPage() {
           </section>
 
           <p className="tg-auth-safety-note">
-            Dietary and allergen restrictions are strictly enforced. Your budget is a flexible preference. Catalog allergen tags cannot guarantee zero cross-contamination — confirm severe allergies directly with the kitchen.
+            Dietary and allergen restrictions are strictly enforced. Your budget is a flexible preference. Listed dish allergen information cannot guarantee zero cross-contamination — confirm severe allergies directly with the kitchen.
           </p>
 
           <div className="tg-step-actions">

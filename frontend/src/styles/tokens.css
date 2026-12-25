@@ -3,10 +3,13 @@
   /* Color palette */
   --color-canvas: #faf8f5;
   --color-surface: #ffffff;
+  --color-surface-linen: #f4efe8;
   --color-surface-sand: #f3eee7;
   --color-surface-hover: #ece5db;
   --color-border: #e5dcd0;
   --color-border-strong: #c9bcb0;
+  --color-border-control: #8f8072;
+  --color-border-control-hover: #6e6054;
   --color-ink: #1a1714;
   --color-ink-soft: #3d352f;
   --color-muted: #595149;
@@ -70,6 +73,11 @@
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --duration-fast: 140ms;
   --duration-base: 220ms;
+  --duration-btn: 140ms;
+  --duration-card: 180ms;
+  --duration-select: 170ms;
+  --duration-expand: 210ms;
+  --duration-enter: 210ms;
 
   /* Layout */
   --header-h: 64px;

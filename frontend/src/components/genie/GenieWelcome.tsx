@@ -1,15 +1,36 @@
+import type { ReactNode } from "react";
 import type { ProfileOut } from "../../api/types";
 import { DIET_LABEL } from "../../utils/constants";
 import { formatRupees } from "../../utils/format";
-import { CheckIcon } from "../ui/Icons";
+import {
+  CheckIcon,
+  ClockIcon,
+  LeafIcon,
+  SearchIcon,
+  SproutIcon,
+  StarIcon,
+  UtensilsIcon,
+} from "../ui/Icons";
 
-export const GENIE_STARTER_PROMPTS: readonly { label: string; prompt: string }[] = [
-  { label: "Spicy dinner.", prompt: "Spicy dinner." },
-  { label: "Vegetarian meals under ₹300.", prompt: "Vegetarian meals under ₹300." },
-  { label: "Jain-friendly lunch.", prompt: "Jain-friendly lunch." },
-  { label: "Quick meals.", prompt: "Quick meals." },
-  { label: "Something sweet.", prompt: "Something sweet." },
-  { label: "Help me choose.", prompt: "Help me choose." },
+export const GENIE_STARTER_PROMPTS: readonly {
+  label: string;
+  prompt: string;
+  icon: ReactNode;
+}[] = [
+  { label: "Spicy dinner.", prompt: "Spicy dinner.", icon: <UtensilsIcon width="16" height="16" /> },
+  {
+    label: "Vegetarian meals under ₹300.",
+    prompt: "Vegetarian meals under ₹300.",
+    icon: <LeafIcon width="16" height="16" />,
+  },
+  {
+    label: "Jain-friendly lunch.",
+    prompt: "Jain-friendly lunch.",
+    icon: <SproutIcon width="16" height="16" />,
+  },
+  { label: "Quick meals.", prompt: "Quick meals.", icon: <ClockIcon width="16" height="16" /> },
+  { label: "Something sweet.", prompt: "Something sweet.", icon: <StarIcon width="16" height="16" /> },
+  { label: "Help me choose.", prompt: "Help me choose.", icon: <SearchIcon width="16" height="16" /> },
 ];
 
 export interface GenieWelcomeProps {
@@ -41,7 +62,7 @@ export function GenieWelcome({
       </div>
       <h1 id="genie-welcome-heading">What sounds delicious today?</h1>
       <p className="tg-genie-welcome-copy">
-        Ask for a craving, budget, or cuisine and Genie checks live kitchens against your saved dietary and allergen rules. Orders always require your explicit confirmation in checkout.
+        Ask for a craving or budget — Genie matches live kitchens to your saved diet and allergens.
       </p>
 
       <div className="tg-starter-grid" role="group" aria-label="Starter meal prompts">
@@ -53,7 +74,10 @@ export function GenieWelcome({
             disabled={disabled}
             onClick={() => onSelectPrompt(item.prompt)}
           >
-            {item.label}
+            <span className="tg-starter-icon" aria-hidden="true">
+              {item.icon}
+            </span>
+            <span>{item.label}</span>
           </button>
         ))}
       </div>

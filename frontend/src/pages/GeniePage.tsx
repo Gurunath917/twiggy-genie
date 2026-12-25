@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { MAX_CHAT_MESSAGE_CHARS } from "../api/chat";
 import { useAuth } from "../state/AuthContext";
+import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useCart } from "../state/CartContext";
 import { useGenie, type GenieAssistantMessage } from "../state/GenieContext";
 import { SafeMessageText } from "../utils/safeText";
@@ -48,6 +49,7 @@ function AssistantStatusBadge({ msg }: { msg: GenieAssistantMessage }) {
 }
 
 export function GeniePage() {
+  useDocumentTitle("Genie Concierge | Twiggy Genie");
   const { user } = useAuth();
   const { itemCount, refreshCart } = useCart();
   const {
@@ -172,7 +174,7 @@ export function GeniePage() {
             ) : (
               <>
                 <p className="tg-genie-history-note">
-                  Visible messages are kept in memory for this view only. Clearing the view does not reset saved server context.
+                  Visible messages are kept in this browser tab only. Clearing the view does not reset saved conversation context.
                 </p>
 
                 {messages.map((msg) => {
@@ -228,7 +230,7 @@ export function GeniePage() {
                       {msg.hasUncertainMutation && (
                         <div className="tg-callout tg-callout-warn tg-genie-turn-callout" role="alert">
                           <div>
-                            <strong>Outcome could not be confirmed.</strong> An immediate basket refresh cannot prove an in-flight server action has finished; check your basket and order history before repeating any action.
+                            <strong>We couldn&apos;t confirm whether the action finished.</strong> Refresh your basket and check your orders before trying again. A refresh may not show an action that is still processing.
                             <div className="tg-genie-struct-actions" style={{ marginTop: "10px" }}>
                               <Button
                                 size="sm"
@@ -263,7 +265,7 @@ export function GeniePage() {
                 })}
               </>
             )}
-            <div ref={threadEndRef} />
+            <div ref={threadEndRef} className="tg-genie-thread-end" />
           </div>
         </div>
 

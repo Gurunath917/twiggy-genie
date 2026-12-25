@@ -221,7 +221,7 @@ export function GenieProvider({ children }: { children: ReactNode }) {
     if (inFlightLockRef.current) return;
     setMessages([]);
     setComposerError(null);
-    announce("Visible conversation cleared. Saved server context is unchanged.");
+    announce("Visible conversation cleared. Saved conversation context is unchanged.");
   }, [announce]);
 
   const sendMessage = useCallback(
@@ -575,7 +575,7 @@ export function GenieProvider({ children }: { children: ReactNode }) {
           // Stream ended without a single valid terminal `done`: always treat as potentially
           // mutating even if no `tool_call` event arrived before disconnection.
           const incompleteMsg =
-            "The connection ended before Genie completed cleanly. An immediate basket refresh cannot prove an in-flight server action has finished; check your basket and order history before repeating any action.";
+            "The connection ended before Genie completed cleanly. An immediate basket refresh cannot prove an action still in progress has finished; check your basket and order history before repeating any action.";
           setMessages((prev) =>
             updateAssistantById(prev, assistantId, (msg) => ({
               ...msg,
@@ -645,8 +645,8 @@ export function GenieProvider({ children }: { children: ReactNode }) {
           // before the corresponding SSE event reached the client.
           const abortMsg =
             stoppedReason === "unmount"
-              ? "Stopped listening when you left Genie. An in-flight server action may still finish; check your basket or order history."
-              : "Stopped listening. Actions already started on the server were not automatically undone, and a quick basket refresh cannot rule out an in-flight update.";
+              ? "Stopped listening when you left Genie. An action already in progress may still finish; check your basket or order history."
+              : "Stopped listening. Actions already started were not automatically undone, and a quick basket refresh cannot rule out an update still in progress.";
           setMessages((prev) =>
             updateAssistantById(prev, assistantId, (msg) => ({
               ...msg,

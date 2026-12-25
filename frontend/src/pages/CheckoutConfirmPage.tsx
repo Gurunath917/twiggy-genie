@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ApiError, toFriendlyError } from "../api/errors";
 import { consentOrderApi, placeOrderApi } from "../api/orders";
 import { useAuth } from "../state/AuthContext";
+import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useCart } from "../state/CartContext";
 import { useToast } from "../state/ToastContext";
 import { formatRupees } from "../utils/format";
@@ -20,6 +21,7 @@ function formatRemaining(ms: number): string {
 }
 
 export function CheckoutConfirmPage() {
+  useDocumentTitle("Review your order | Twiggy Genie");
   const { confirmationId } = useParams<{ confirmationId: string }>();
   const location = useLocation();
   const previewRefreshNotice =
@@ -433,7 +435,7 @@ export function CheckoutConfirmPage() {
             </Badge>
           </div>
           <p className="tg-hint" style={{ margin: "14px 0 0" }}>
-            No online payment is charged in this ordering catalog. Totals are calculated server-side in whole rupees.
+            No online payment is charged here. Totals are confirmed in whole rupees.
           </p>
         </aside>
       </div>
