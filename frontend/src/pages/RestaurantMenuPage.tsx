@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import type { AllergenCode } from "../api/types";
+import type { AllergenCode, DishOut } from "../api/types";
+import { getCartApi } from "../api/cart";
 import { useRestaurantMenu } from "../hooks/useRestaurantMenu";
 import { useAuth } from "../state/AuthContext";
+import { useCart, type SwitchConflictInfo } from "../state/CartContext";
+import { useToast } from "../state/ToastContext";
 import { getCuisineAsset } from "../utils/assets";
 import {
   ALLERGEN_LABEL,
@@ -11,6 +14,7 @@ import {
   SUPPORTED_ALLERGENS,
 } from "../utils/constants";
 import { formatRupees } from "../utils/format";
+import { SwitchRestaurantDialog } from "../components/cart/SwitchRestaurantDialog";
 import { formatPriceBand } from "../components/discovery/RestaurantCard";
 import { DishCard } from "../components/menu/DishCard";
 import { Badge } from "../components/ui/Badge";
@@ -26,7 +30,24 @@ const SPICE_VALUES = [0, 1, 2, 3, 4, 5] as const;
 export function RestaurantMenuPage() {
   const { id } = useParams<{ id: string }>();
   const { status, user } = useAuth();
+  const {
+    mutating,
+    pendingDishId,
+    getDishQuantity,
+    addDish,
+    updateQuantity,
+    removeItem,
+    applyAuthoritativeCart,
+    getSessionEpoch,
+    getActiveUserId,
+  } = useCart();
+  const { notify } = useToast();
   const isAuth = status === "authenticated" && user !== null;
+
+  const [cartNotice, setCartNotice] = useState<string | null>(null);
+  const [switchConflict, setSwitchConflict] = useState<SwitchConflictInfo | null>(null);
+  const [switchDriftWarning, setSwitchDriftWarning] = useState<string | null>(null);
+  const [switchChecking, setSwitchChecking] = useState(false);
 
   const [dishSearch, setDishSearch] = useState("");
   const [vegOnly, setVegOnly] = useState(false);
@@ -46,6 +67,9 @@ export function RestaurantMenuPage() {
     setSpiceMinText("");
     setSpiceMaxText("");
     setExtraAllergens([]);
+    setCartNotice(null);
+    setSwitchConflict(null);
+    setSwitchDriftWarning(null);
   }, [id]);
 
   const userKey = useMemo(() => {
@@ -125,6 +149,91 @@ export function RestaurantMenuPage() {
     setExtraAllergens((prev) =>
       prev.includes(code) ? prev.filter((item) => item !== code) : [...prev, code],
     );
+  };
+
+  const handleAddDish = async (dish: DishOut) => {
+    const restId = data.detail?.id ?? data.menuRestaurant?.id ?? id ?? "";
+    const restName = data.detail?.name ?? data.menuRestaurant?.name ?? "this kitchen";
+    setCartNotice(null);
+    const res = await addDish({
+      dishId: dish.id,
+      dishName: dish.name,
+      quantity: 1,
+      restaurantId: restId,
+      restaurantName: restName,
+    });
+    if (res.ok) {
+      notify(`${dish.name} added to basket.`, "safe");
+    } else if (res.kind === "mismatch") {
+      setSwitchDriftWarning(null);
+      setSwitchConflict(res.conflict);
+    } else if (res.kind === "uncertain" || res.kind === "error") {
+      setCartNotice(res.message);
+    }
+  };
+
+  const handleUpdateDishQty = async (dish: DishOut, nextQty: number) => {
+    setCartNotice(null);
+    const res =
+      nextQty <= 0
+        ? await removeItem(dish.id)
+        : await updateQuantity(dish.id, nextQty);
+    if (!res.ok && (res.kind === "uncertain" || res.kind === "error")) {
+      setCartNotice(res.message);
+    }
+  };
+
+  const handleConfirmSwitch = async () => {
+    if (!switchConflict || switchChecking) return;
+    const epoch = getSessionEpoch();
+    const uid = getActiveUserId();
+    const pending = switchConflict;
+    setSwitchChecking(true);
+
+    // Fetch authoritative cart immediately before confirm_switch to catch version drift.
+    let latestVersion: number;
+    try {
+      const latestCart = await getCartApi();
+      if (epoch !== getSessionEpoch() || uid !== getActiveUserId()) return;
+      applyAuthoritativeCart(latestCart);
+      latestVersion = latestCart.version;
+    } catch {
+      if (epoch !== getSessionEpoch() || uid !== getActiveUserId()) return;
+      setSwitchDriftWarning(
+        "Couldn't re-verify your current basket before switching. Please try again.",
+      );
+      return;
+    } finally {
+      if (epoch === getSessionEpoch()) {
+        setSwitchChecking(false);
+      }
+    }
+
+    if (latestVersion !== pending.capturedCartVersion) {
+      setSwitchDriftWarning(
+        "Your basket changed while this dialog was open. Please review your updated basket before switching kitchens.",
+      );
+      return;
+    }
+
+    const res = await addDish({
+      dishId: pending.dishId,
+      dishName: pending.dishName,
+      quantity: pending.quantity,
+      restaurantId: pending.requestedRestaurantId,
+      restaurantName: pending.requestedRestaurantName,
+      confirmSwitch: true,
+    });
+    if (epoch !== getSessionEpoch() || uid !== getActiveUserId()) return;
+    if (res.ok) {
+      setSwitchConflict(null);
+      setSwitchDriftWarning(null);
+      notify(`Switched basket to ${pending.requestedRestaurantName}.`, "safe");
+    } else if (res.kind !== "stale") {
+      setSwitchConflict(null);
+      setSwitchDriftWarning(null);
+      setCartNotice(res.kind === "mismatch" ? "Could not switch kitchens. Please try again." : res.message);
+    }
   };
 
   const clearMenuFilters = () => {
@@ -286,11 +395,14 @@ export function RestaurantMenuPage() {
         </div>
       )}
 
-      <div className="tg-callout" role="note">
-        <span>
-          <strong>Explore the menu.</strong> Ordering is coming soon — no items can be added yet.
-        </span>
-      </div>
+      {cartNotice && (
+        <div className="tg-callout tg-callout-err" role="alert">
+          <span style={{ flex: 1 }}>{cartNotice}</span>
+          <Button variant="quiet" size="sm" onClick={() => setCartNotice(null)}>
+            Dismiss
+          </Button>
+        </div>
+      )}
 
       <section className="tg-safety-banner" aria-label="Dietary and allergen filtering notice">
         <p>
@@ -515,10 +627,26 @@ export function RestaurantMenuPage() {
               dish={dish}
               preferredBudget={user.profile.budget}
               restaurantOpen={effectiveOpen}
+              quantity={getDishQuantity(dish.id)}
+              busy={mutating && pendingDishId === dish.id}
+              controlsDisabled={mutating}
+              onAdd={(d) => void handleAddDish(d)}
+              onUpdateQuantity={(d, q) => void handleUpdateDishQty(d, q)}
             />
           ))}
         </div>
       )}
+
+      <SwitchRestaurantDialog
+        conflict={switchConflict}
+        busy={mutating || switchChecking}
+        driftWarning={switchDriftWarning}
+        onKeepCurrent={() => {
+          setSwitchConflict(null);
+          setSwitchDriftWarning(null);
+        }}
+        onConfirmSwitch={() => void handleConfirmSwitch()}
+      />
     </Container>
   );
 }

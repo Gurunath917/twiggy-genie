@@ -1,5 +1,6 @@
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "../../state/AuthContext";
+import { useCart } from "../../state/CartContext";
 import { useToast } from "../../state/ToastContext";
 import { formatPreferenceSummary } from "../../utils/format";
 import { Button } from "../ui/Button";
@@ -16,6 +17,7 @@ import {
 
 export function AppShell() {
   const { status, user, logout } = useAuth();
+  const { itemCount } = useCart();
   const { notify } = useToast();
   const navigate = useNavigate();
 
@@ -93,6 +95,11 @@ export function AppShell() {
             <Link to="/basket" className="tg-btn tg-btn-primary tg-btn-pill tg-btn-sm tg-desk-only">
               <BasketIcon />
               <span>Basket</span>
+              {isAuth && itemCount > 0 && (
+                <span className="tg-count-badge num" aria-label={`${itemCount} items in basket`}>
+                  {itemCount}
+                </span>
+              )}
             </Link>
           </div>
         </div>
@@ -142,7 +149,14 @@ export function AppShell() {
           <span>Ask Genie</span>
         </NavLink>
         <NavLink to="/basket" className="tg-mob-link">
-          <BasketIcon />
+          <span className="tg-mob-icon-wrap">
+            <BasketIcon />
+            {isAuth && itemCount > 0 && (
+              <span className="tg-mob-count num" aria-hidden="true">
+                {itemCount}
+              </span>
+            )}
+          </span>
           <span>Basket</span>
         </NavLink>
         <NavLink to="/orders" className="tg-mob-link">

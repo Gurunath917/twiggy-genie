@@ -1,6 +1,7 @@
 import type { DishOut } from "../../api/types";
 import { formatRupees } from "../../utils/format";
 import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
 import { ClockIcon, StarIcon } from "../ui/Icons";
 import {
   AllergenTags,
@@ -13,13 +14,27 @@ export interface DishCardProps {
   dish: DishOut;
   preferredBudget: number | null;
   restaurantOpen: boolean;
+  quantity?: number;
+  busy?: boolean;
+  controlsDisabled?: boolean;
+  onAdd?: (dish: DishOut) => void;
+  onUpdateQuantity?: (dish: DishOut, nextQty: number) => void;
 }
 
 /**
  * Editorial menu row keyed strictly by dish.id (duplicate dish names exist in catalog).
- * Discovery-only milestone: renders zero fake add-to-basket buttons or mutations.
+ * Renders authoritative cart ADD / quantity controls; backend validation remains mandatory.
  */
-export function DishCard({ dish, preferredBudget, restaurantOpen }: DishCardProps) {
+export function DishCard({
+  dish,
+  preferredBudget,
+  restaurantOpen,
+  quantity = 0,
+  busy = false,
+  controlsDisabled = false,
+  onAdd,
+  onUpdateQuantity,
+}: DishCardProps) {
   const overBudget = preferredBudget !== null && dish.price > preferredBudget;
 
   return (
@@ -60,9 +75,43 @@ export function DishCard({ dish, preferredBudget, restaurantOpen }: DishCardProp
 
       <div className="tg-dish-side">
         <span className="tg-dish-price num">{formatRupees(dish.price)}</span>
-        <span className="tg-order-boundary">
-          {restaurantOpen ? "Coming soon." : "Kitchen closed"}
-        </span>
+        {!restaurantOpen ? (
+          <span className="tg-order-boundary">Kitchen closed</span>
+        ) : quantity > 0 && onUpdateQuantity ? (
+          <div className="tg-qty-ctrl" role="group" aria-label={`Quantity for ${dish.name}`}>
+            <button
+              type="button"
+              aria-label={`Decrease quantity of ${dish.name}`}
+              disabled={controlsDisabled}
+              onClick={() => onUpdateQuantity(dish, quantity - 1)}
+            >
+              −
+            </button>
+            <span className="num" aria-live="polite">
+              {busy ? "…" : quantity}
+            </span>
+            <button
+              type="button"
+              aria-label={`Increase quantity of ${dish.name}`}
+              disabled={controlsDisabled || quantity >= 50}
+              onClick={() => onUpdateQuantity(dish, quantity + 1)}
+            >
+              +
+            </button>
+          </div>
+        ) : onAdd ? (
+          <Button
+            variant="primary"
+            size="sm"
+            className="tg-add-btn"
+            loading={busy}
+            disabled={controlsDisabled}
+            aria-label={`Add ${dish.name}`}
+            onClick={() => onAdd(dish)}
+          >
+            ADD
+          </Button>
+        ) : null}
       </div>
     </article>
   );

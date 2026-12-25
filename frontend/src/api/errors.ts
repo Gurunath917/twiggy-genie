@@ -77,6 +77,34 @@ export function getConsumerErrorMessage(code: string, status?: number): string {
       return "This kitchen is currently closed.";
     case "RESTAURANT_NOT_FOUND":
       return "We couldn't find that kitchen. It may no longer be listed.";
+    case "DISH_NOT_FOUND":
+      return "We couldn't find that dish. It may have been removed.";
+    case "ORDER_NOT_FOUND":
+      return "We couldn't find that order.";
+    case "CART_RESTAURANT_MISMATCH":
+      return "Your basket currently has items from another kitchen.";
+    case "EMPTY_CART":
+      return "Your basket is empty. Add a dish before checking out.";
+    case "QUANTITY_LIMIT":
+      return "You can order up to 50 portions of a single dish.";
+    case "CONFIRMATION_INVALID":
+      return "This order review is no longer valid. Please review your basket again.";
+    case "CONFIRMATION_EXPIRED":
+      return "This order review has expired. Please review your basket to get an updated total.";
+    case "CONFIRMATION_REPLAYED":
+      return "This order review has already been used. Check your orders before trying again.";
+    case "CONFIRMATION_STALE":
+      return "Prices, preferences, or basket details changed. Please review your basket again.";
+    case "CART_CHANGED":
+      return "Your basket changed after this review was created. Please review your basket again.";
+    case "CONSENT_REQUIRED":
+      return "Please confirm your order details before placing the order.";
+    case "SECOND_CONSENT_REQUIRED":
+      return "Please complete the second confirmation for orders above ₹2,000.";
+    case "CONSENT_ALREADY_RECORDED":
+      return "This confirmation step has already been recorded.";
+    case "INVALID_STATE_TRANSITION":
+      return "This order can no longer be cancelled because its status has changed.";
     case "NOT_FOUND":
       return "We couldn't find what you were looking for.";
     default:

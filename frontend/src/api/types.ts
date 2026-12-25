@@ -164,3 +164,151 @@ export interface MenuQueryParams {
   spice_max?: number;
   exclude_allergens?: AllergenCode[];
 }
+
+/**
+ * Exact TypeScript mirrors of backend/app/schemas/cart.py
+ * and backend/app/schemas/order.py.
+ */
+
+export interface CartRestaurantOut {
+  id: string;
+  name: string;
+  is_open: boolean;
+}
+
+export interface CartViolationOut {
+  code: string;
+  message: string;
+  details: Record<string, unknown>;
+}
+
+export interface CartItemOut {
+  dish_id: string;
+  name: string;
+  quantity: number;
+  unit_price: number;
+  veg_type: VegType;
+  allergens: string[];
+  violations: CartViolationOut[];
+}
+
+export interface CartWarningOut {
+  code: string;
+  message: string;
+}
+
+export interface CartResponse {
+  restaurant: CartRestaurantOut | null;
+  items: CartItemOut[];
+  subtotal: number;
+  warnings: CartWarningOut[];
+  version: number;
+}
+
+export interface CartItemAddRequest {
+  dish_id: string;
+  quantity?: number;
+  budget?: number | null;
+  confirm_switch?: boolean;
+}
+
+export interface CartItemUpdateRequest {
+  quantity: number;
+}
+
+export type OrderStatus =
+  | "PLACED"
+  | "ACCEPTED"
+  | "PREPARING"
+  | "OUT_FOR_DELIVERY"
+  | "DELIVERED"
+  | "CANCELLED";
+
+export interface OrderPreviewRequest {
+  budget?: number | null;
+}
+
+export interface OrderPreviewRestaurantOut {
+  id: string;
+  name: string;
+}
+
+export interface OrderPreviewItemOut {
+  dish_id: string;
+  name: string;
+  quantity: number;
+  unit_price: number;
+}
+
+export interface OrderPreviewResponse {
+  confirmation_id: string;
+  order_fingerprint: string;
+  consent_url: string;
+  expires_at: string;
+  expires_in_seconds: number;
+  restaurant: OrderPreviewRestaurantOut;
+  items: OrderPreviewItemOut[];
+  total_amount: number;
+  eta_minutes: number;
+  eta_source: EtaSource;
+  eta_is_estimated: boolean;
+  requires_second_confirmation: boolean;
+  cart_version: number;
+  warnings: CartWarningOut[];
+}
+
+export interface OrderConsentRequest {
+  step: 1 | 2;
+  order_fingerprint: string;
+  total_amount: number;
+}
+
+export interface OrderConsentResponse {
+  confirmation_id: string;
+  step: number;
+  consented: boolean;
+  requires_second_confirmation: boolean;
+  ready_to_place: boolean;
+}
+
+export interface OrderPlaceRequest {
+  confirmation_id: string;
+}
+
+export interface OrderOut {
+  id: string;
+  status: OrderStatus;
+  restaurant_id: string;
+  total_amount: number;
+  eta_minutes: number;
+  eta_source: EtaSource;
+  eta_is_estimated: boolean;
+  placed_at: string;
+}
+
+export interface OrderPlaceResponse {
+  order: OrderOut;
+}
+
+export interface OrderEventOut {
+  from_status: OrderStatus | null;
+  to_status: OrderStatus;
+  occurred_at: string;
+}
+
+export interface OrderListResponse {
+  orders: OrderOut[];
+}
+
+export interface OrderDetailResponse {
+  order: OrderOut;
+  events: OrderEventOut[];
+}
+
+export interface OrderCancelRequest {
+  reason?: string | null;
+}
+
+export interface OrderCancelResponse {
+  order: OrderOut;
+}

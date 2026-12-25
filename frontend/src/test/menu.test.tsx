@@ -133,17 +133,21 @@ describe("Restaurant menu browsing, dietary honesty, and safety boundaries", () 
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
+      if (url.endsWith("/api/cart")) {
+        return new Response(
+          JSON.stringify({ restaurant: null, items: [], subtotal: 0, warnings: [], version: 0 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
       return new Response(null, { status: 404 });
     });
 
     const { container } = renderMenu("/restaurants/R013");
     expect(await screen.findByRole("heading", { name: "Monsoon Coastal Kitchen" })).toBeInTheDocument();
 
-    // Closed & cross-city notices + honest consumer-facing ordering copy (no milestone jargon).
+    // Closed & cross-city notices + honest dietary/cross-contamination messaging (no milestone jargon).
     expect(screen.getByText(/currently closed in Asia\/Kolkata/i)).toBeInTheDocument();
     expect(screen.getByText(/while your saved delivery city is/i)).toBeInTheDocument();
-    expect(screen.getByText(/Explore the menu\./i)).toBeInTheDocument();
-    expect(screen.getByText(/Ordering is coming soon/i)).toBeInTheDocument();
     expect(screen.getByText(/without changing your saved dietary and allergen restrictions/i)).toBeInTheDocument();
     expect(screen.getByText(/cannot guarantee zero cross-contamination/i)).toBeInTheDocument();
     expect(container.textContent).not.toMatch(/M7\.\d|tighten-only|soft preference/i);

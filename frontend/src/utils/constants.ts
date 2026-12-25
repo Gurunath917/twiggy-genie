@@ -67,5 +67,32 @@ export const VEG_TYPE_LABEL: Record<VegType, string> = {
   nonveg: "Non-vegetarian",
 };
 
+export const ORDER_STATUS_LABEL: Record<
+  "PLACED" | "ACCEPTED" | "PREPARING" | "OUT_FOR_DELIVERY" | "DELIVERED" | "CANCELLED",
+  string
+> = {
+  PLACED: "Order placed",
+  ACCEPTED: "Accepted by kitchen",
+  PREPARING: "Being prepared",
+  OUT_FOR_DELIVERY: "Out for delivery",
+  DELIVERED: "Delivered",
+  CANCELLED: "Cancelled",
+};
+
+export const ORDER_STATUS_TONE: Record<
+  "PLACED" | "ACCEPTED" | "PREPARING" | "OUT_FOR_DELIVERY" | "DELIVERED" | "CANCELLED",
+  "neutral" | "safe" | "warn" | "err" | "accent"
+> = {
+  PLACED: "accent",
+  ACCEPTED: "accent",
+  PREPARING: "warn",
+  OUT_FOR_DELIVERY: "warn",
+  DELIVERED: "safe",
+  CANCELLED: "err",
+};
+
+export const CANCELLABLE_ORDER_STATUSES = new Set(["PLACED", "ACCEPTED"]);
+export const TERMINAL_ORDER_STATUSES = new Set(["DELIVERED", "CANCELLED"]);
+
 export const PG_INT32_MAX = 2_147_483_647;
 export const USERNAME_PATTERN = /^[a-z0-9_.-]{3,64}$/;
