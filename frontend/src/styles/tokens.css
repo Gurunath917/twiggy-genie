@@ -1,0 +1,82 @@
+/* Twiggy Genie — Concept D v2 Design System Tokens */
+:root {
+  /* Color palette */
+  --color-canvas: #faf8f5;
+  --color-surface: #ffffff;
+  --color-surface-sand: #f3eee7;
+  --color-surface-hover: #ece5db;
+  --color-border: #e5dcd0;
+  --color-border-strong: #c9bcb0;
+  --color-ink: #1a1714;
+  --color-ink-soft: #3d352f;
+  --color-muted: #595149;
+
+  --color-accent: #c2410c;
+  --color-accent-hover: #9a3412;
+  --color-accent-tint: #fdf0e8;
+
+  --color-safe: #166534;
+  --color-safe-tint: #e8f5ed;
+  --color-safe-border: #b2d9c1;
+
+  --color-warn: #784008;
+  --color-warn-tint: #fef5de;
+  --color-warn-border: #e6c570;
+
+  --color-err: #991b1b;
+  --color-err-tint: #fdecec;
+  --color-err-border: #e4aaaa;
+
+  --color-egg: #92400e;
+
+  /* Typography */
+  --font-display: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.84rem;
+  --text-base: 0.9375rem;
+  --text-lg: 1.0625rem;
+  --text-xl: 1.25rem;
+  --text-2xl: clamp(1.5rem, 2.5vw, 1.9rem);
+  --text-hero: clamp(2.1rem, 3.8vw, 3.2rem);
+
+  /* Spacing scale (4px rhythm) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* Radii */
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-pill: 999px;
+
+  /* Elevation */
+  --shadow-sm: 0 3px 14px rgba(26, 23, 20, 0.06);
+  --shadow-md: 0 12px 32px rgba(26, 23, 20, 0.1);
+  --shadow-dialog: 0 24px 64px rgba(26, 23, 20, 0.24);
+
+  /* Motion */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --duration-fast: 140ms;
+  --duration-base: 220ms;
+
+  /* Layout */
+  --header-h: 64px;
+  --mob-nav-h: 62px;
+  --container-max: 1260px;
+
+  /* Focus ring */
+  --focus-ring: 2.5px solid var(--color-accent);
+  --focus-offset: 2px;
+}

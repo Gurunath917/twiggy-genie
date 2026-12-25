@@ -1,0 +1,106 @@
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details: Record<string, unknown>;
+
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    details: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException
+    ? err.name === "AbortError"
+    : err instanceof Error && err.name === "AbortError";
+}
+
+export function parseApiError(status: number, body: unknown): ApiError {
+  if (
+    body &&
+    typeof body === "object" &&
+    "error" in body &&
+    body.error &&
+    typeof body.error === "object"
+  ) {
+    const env = body.error as {
+      code?: unknown;
+      message?: unknown;
+      details?: unknown;
+    };
+    const code = typeof env.code === "string" ? env.code : "INTERNAL_ERROR";
+    const message =
+      typeof env.message === "string" && env.message.trim()
+        ? env.message
+        : getConsumerErrorMessage(code, status);
+    const details =
+      env.details && typeof env.details === "object" && !Array.isArray(env.details)
+        ? (env.details as Record<string, unknown>)
+        : {};
+    return new ApiError(status, code, message, details);
+  }
+
+  return new ApiError(status, status === 401 ? "UNAUTHENTICATED" : "INTERNAL_ERROR", getConsumerErrorMessage("", status));
+}
+
+export function getConsumerErrorMessage(code: string, status?: number): string {
+  switch (code) {
+    case "UNAUTHENTICATED":
+      return "Your session has expired or those credentials didn't match. Please sign in again.";
+    case "FORBIDDEN":
+      return "You don't have permission to access this resource.";
+    case "CONFLICT":
+      return "That username is already taken. Try a different username.";
+    case "RATE_LIMITED":
+      return "Too many attempts in a short time. Please wait a minute and try again.";
+    case "VALIDATION":
+      return "Please check the highlighted fields and try again.";
+    case "DATABASE_UNAVAILABLE":
+      return "We're having trouble reaching the kitchen service right now. Please try again shortly.";
+    case "NETWORK_ERROR":
+      return "Unable to connect right now. Check your connection and try again.";
+    case "BUDGET_WARNING":
+      return "This selection is above your preferred budget.";
+    case "ALLERGEN_VIOLATION":
+      return "This dish contains an allergen you've selected.";
+    case "DIET_VIOLATION":
+      return "This dish doesn't match your dietary preferences.";
+    case "RESTAURANT_CLOSED":
+      return "This kitchen is currently closed.";
+    default:
+      if (status === 401) {
+        return "Your session has expired. Please sign in again.";
+      }
+      if (status === 429) {
+        return "Too many attempts in a short time. Please wait a minute and try again.";
+      }
+      if (status === 503) {
+        return "We're having trouble reaching the kitchen service right now. Please try again shortly.";
+      }
+      return "Something went wrong on our side. Please try again.";
+  }
+}
+
+export function toFriendlyError(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.code === "CONFLICT") {
+      return "That username is already taken. Try a different username.";
+    }
+    if (err.code === "UNAUTHENTICATED" && err.status === 401) {
+      return "Invalid username or password, or your session has expired.";
+    }
+    return getConsumerErrorMessage(err.code, err.status) || err.message;
+  }
+  if (err instanceof Error && err.message) {
+    return getConsumerErrorMessage("NETWORK_ERROR");
+  }
+  return "Something went wrong on our side. Please try again.";
+}

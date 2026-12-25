@@ -1,0 +1,96 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AppRoutes } from "../App";
+import { AuthProvider } from "../state/AuthContext";
+import { ToastProvider } from "../state/ToastContext";
+import { setStoredSession } from "../state/tokenStorage";
+
+const INITIAL_USER = {
+  id: "22222222-2222-4222-8222-222222222222",
+  username: "priya_blr",
+  profile: {
+    diet: "veg",
+    allergens: ["peanut"],
+    city: "Bengaluru",
+    budget: 300,
+    lat: null,
+    lng: null,
+  },
+};
+
+function renderPrefs() {
+  setStoredSession("synthetic-jwt", 3600);
+  return render(
+    <ToastProvider>
+      <AuthProvider>
+        <MemoryRouter initialEntries={["/preferences"]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AuthProvider>
+    </ToastProvider>,
+  );
+}
+
+describe("Dining preferences integration", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("loads profile, labels preferred budget cleanly, validates paired coordinates, and patches updates", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/me") && (!init || init.method === "GET")) {
+        return new Response(JSON.stringify(INITIAL_USER), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/me") && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body));
+        return new Response(
+          JSON.stringify({
+            ...INITIAL_USER,
+            profile: {
+              diet: body.diet,
+              allergens: body.allergens,
+              city: body.city,
+              budget: body.budget,
+              lat: body.lat ?? null,
+              lng: body.lng ?? null,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    renderPrefs();
+    expect(await screen.findByRole("heading", { name: "Dining preferences" })).toBeInTheDocument();
+    expect(screen.queryByText(/soft cap/i)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/preferred budget/i).length).toBeGreaterThan(0);
+
+    // Reject single latitude without longitude
+    fireEvent.change(screen.getByLabelText("Latitude"), { target: { value: "12.97" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
+    expect(await screen.findByText(/both latitude and longitude/i)).toBeInTheDocument();
+
+    // Clear lat and submit valid update
+    fireEvent.change(screen.getByLabelText("Latitude"), { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("City"), { target: { value: "Pune" } });
+    fireEvent.change(screen.getByLabelText("Preferred budget (₹)"), { target: { value: "450" } });
+    fireEvent.click(screen.getByLabelText("Dairy"));
+    fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
+
+    await waitFor(() => {
+      const patchCall = fetchSpy.mock.calls.find(([, init]) => init?.method === "PATCH");
+      expect(patchCall).toBeDefined();
+      const body = JSON.parse(String(patchCall?.[1]?.body));
+      expect(body.city).toBe("Pune");
+      expect(body.budget).toBe(450);
+      expect(body.allergens).toEqual(["peanut", "dairy"]);
+    });
+    expect(await screen.findByText("₹450")).toBeInTheDocument();
+  });
+});
