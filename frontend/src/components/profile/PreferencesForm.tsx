@@ -15,6 +15,7 @@ import {
 } from "../../utils/constants";
 import { Button } from "../ui/Button";
 import { CheckboxPill, InputField, SelectField } from "../ui/Fields";
+import { ChevronDownIcon } from "../ui/Icons";
 
 export interface PreferencesFormProps {
   profile: ProfileOut;
@@ -38,6 +39,7 @@ export function PreferencesForm({ profile, onSave }: PreferencesFormProps) {
   );
 
   const [saving, setSaving] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
@@ -104,6 +106,9 @@ export function PreferencesForm({ profile, onSave }: PreferencesFormProps) {
     }
 
     if (Object.keys(nextErrors).length > 0) {
+      if (nextErrors.coords || nextErrors.lat || nextErrors.lng) {
+        setAdvancedOpen(true);
+      }
       setFieldErrors(nextErrors);
       return;
     }
@@ -214,39 +219,56 @@ export function PreferencesForm({ profile, onSave }: PreferencesFormProps) {
         </div>
       </fieldset>
 
-      <div style={{ borderTop: "1px solid var(--color-border)", paddingTop: "16px", marginBottom: "18px" }}>
-        <p className="tg-label" style={{ margin: "0 0 4px" }}>
-          Optional map coordinates
-        </p>
-        <p className="tg-hint" style={{ margin: "0 0 12px" }}>
-          Provide both values for precise delivery-time estimates; otherwise your city center is used.
-        </p>
-        {fieldErrors.coords && (
-          <div className="tg-field-error" role="alert" style={{ marginBottom: "10px" }}>
-            {fieldErrors.coords}
+      <div className="tg-advanced-section">
+        <button
+          type="button"
+          className="tg-advanced-toggle"
+          aria-expanded={advancedOpen}
+          aria-controls="pref-advanced-location"
+          onClick={() => setAdvancedOpen((prev) => !prev)}
+        >
+          <span>
+            <strong>Advanced location settings</strong>
+            <span className="tg-hint" style={{ display: "block", fontWeight: 400 }}>
+              {profile.lat !== null && profile.lng !== null
+                ? "Saved coordinates active — expand to view or edit."
+                : "Optional map coordinates for delivery-time estimates."}
+            </span>
+          </span>
+          <ChevronDownIcon className={advancedOpen ? "tg-chevron is-open" : "tg-chevron"} />
+        </button>
+
+        <div id="pref-advanced-location" hidden={!advancedOpen} className="tg-advanced-body">
+          <p className="tg-hint" style={{ margin: "0 0 12px" }}>
+            Provide both values for precise delivery-time estimates; otherwise your city center is used.
+          </p>
+          {fieldErrors.coords && (
+            <div className="tg-field-error" role="alert" style={{ marginBottom: "10px" }}>
+              {fieldErrors.coords}
+            </div>
+          )}
+          <div className="tg-form-grid">
+            <InputField
+              id="pref-lat"
+              label="Latitude"
+              type="text"
+              inputMode="decimal"
+              placeholder="e.g. 12.9716"
+              value={latText}
+              error={fieldErrors.lat}
+              onChange={(e) => setLatText(e.target.value)}
+            />
+            <InputField
+              id="pref-lng"
+              label="Longitude"
+              type="text"
+              inputMode="decimal"
+              placeholder="e.g. 77.5946"
+              value={lngText}
+              error={fieldErrors.lng}
+              onChange={(e) => setLngText(e.target.value)}
+            />
           </div>
-        )}
-        <div className="tg-form-grid">
-          <InputField
-            id="pref-lat"
-            label="Latitude"
-            type="text"
-            inputMode="decimal"
-            placeholder="e.g. 12.9716"
-            value={latText}
-            error={fieldErrors.lat}
-            onChange={(e) => setLatText(e.target.value)}
-          />
-          <InputField
-            id="pref-lng"
-            label="Longitude"
-            type="text"
-            inputMode="decimal"
-            placeholder="e.g. 77.5946"
-            value={lngText}
-            error={fieldErrors.lng}
-            onChange={(e) => setLngText(e.target.value)}
-          />
         </div>
       </div>
 

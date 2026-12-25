@@ -1,0 +1,531 @@
+/* Twiggy Genie — M7.2C Split-Screen Editorial Authentication */
+
+.tg-auth-page {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.98fr);
+  background: var(--color-canvas);
+}
+
+/* Left desktop editorial food panel */
+.tg-auth-hero-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: var(--space-8) clamp(28px, 4vw, 52px);
+  color: #fff;
+  background: #231912;
+  overflow: hidden;
+  min-height: 100dvh;
+}
+
+.tg-auth-hero-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.tg-auth-hero-bg .tg-food-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: saturate(1.06);
+}
+
+.tg-auth-hero-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(24, 18, 13, 0.62) 0%,
+    rgba(24, 18, 13, 0.24) 42%,
+    rgba(20, 15, 11, 0.86) 100%
+  );
+  pointer-events: none;
+}
+
+.tg-auth-hero-top,
+.tg-auth-hero-bottom {
+  position: relative;
+  z-index: 1;
+}
+
+.tg-auth-brand-light {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+  color: #fff;
+}
+
+.tg-auth-brand-light .tg-brand-name {
+  color: #fff;
+}
+
+.tg-auth-hero-bottom {
+  max-width: 440px;
+}
+
+.tg-auth-hero-bottom h2 {
+  font-family: var(--font-display);
+  font-size: clamp(1.7rem, 2.8vw, 2.3rem);
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+  margin: 0 0 12px;
+  color: #faf8f5;
+}
+
+.tg-auth-hero-bottom p {
+  margin: 0 0 18px;
+  font-size: 0.96rem;
+  line-height: 1.5;
+  color: rgba(250, 248, 245, 0.88);
+}
+
+.tg-auth-hero-points {
+  list-style: none;
+  margin: 0 0 18px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.86rem;
+  color: rgba(250, 248, 245, 0.92);
+}
+
+.tg-auth-hero-points li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tg-auth-hero-cap {
+  font-size: 0.72rem;
+  color: rgba(250, 248, 245, 0.72);
+  margin: 0;
+}
+
+/* Right focused form column (clean open canvas — no heavy nested card box) */
+.tg-auth-form-pane {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: var(--space-8) clamp(20px, 5vw, 56px);
+  min-width: 0;
+}
+
+.tg-auth-form-inner {
+  width: 100%;
+  max-width: 448px;
+}
+
+.tg-auth-mob-brand {
+  display: none;
+  margin-bottom: var(--space-5);
+}
+
+.tg-auth-form-inner h1 {
+  font-family: var(--font-display);
+  font-size: clamp(1.75rem, 3vw, 2.2rem);
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: -0.025em;
+  margin: 0 0 6px;
+  color: var(--color-ink);
+}
+
+.tg-auth-form-inner h1:focus {
+  outline: none;
+}
+
+.tg-auth-sub {
+  color: var(--color-muted);
+  margin: 0 0 var(--space-5);
+  font-size: 0.94rem;
+}
+
+/* Input leading icon & prefix */
+.tg-input-leading {
+  position: absolute;
+  left: 13px;
+  color: var(--color-muted);
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.tg-input-prefix {
+  font-weight: 700;
+  font-size: 0.96rem;
+  color: var(--color-ink-soft);
+}
+
+.tg-input.has-leading {
+  padding-left: 38px;
+}
+
+.tg-input-wrap .tg-input:not(.has-toggle) {
+  padding-right: 12px;
+}
+
+.tg-input-wrap .tg-input.has-toggle {
+  padding-right: 76px;
+}
+
+/* Minimal segmented 3-step progress indicator */
+.tg-progress-wrap {
+  margin-bottom: var(--space-5);
+}
+
+.tg-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--color-muted);
+}
+
+.tg-progress-current {
+  color: var(--color-ink);
+}
+
+.tg-progress-track {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.tg-progress-seg {
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--color-border);
+  transition: background var(--duration-base) var(--ease-standard);
+}
+
+.tg-progress-seg.is-active {
+  background: var(--color-accent);
+}
+
+.tg-progress-seg.is-done {
+  background: var(--color-safe);
+}
+
+.tg-progress-labels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 0.72rem;
+  color: var(--color-muted);
+}
+
+.tg-progress-labels span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tg-progress-labels span.is-active {
+  color: var(--color-ink);
+  font-weight: 600;
+}
+
+.tg-progress-labels span.is-done {
+  color: var(--color-safe);
+  font-weight: 600;
+}
+
+/* Premium Dietary Selection Cards */
+.tg-diet-fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0 0 var(--space-5);
+}
+
+.tg-diet-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.tg-diet-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 13px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--color-border);
+  background: var(--color-surface);
+  cursor: pointer;
+  min-height: 106px;
+  transition: border-color var(--duration-fast) var(--ease-standard),
+    background var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+
+.tg-diet-card:hover {
+  border-color: var(--color-border-strong);
+}
+
+.tg-diet-card > input[type="radio"] {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.tg-diet-card:has(> input:focus-visible) {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.tg-diet-card:has(> input:checked) {
+  border-color: var(--color-accent);
+  background: var(--color-accent-tint);
+  box-shadow: 0 2px 10px rgba(194, 65, 12, 0.12);
+}
+
+.tg-diet-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tg-diet-icon-badge {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.tg-diet-icon-badge.is-veg {
+  background: var(--color-safe-tint);
+  color: var(--color-safe);
+}
+
+.tg-diet-icon-badge.is-egg {
+  background: var(--color-warn-tint);
+  color: var(--color-egg);
+}
+
+.tg-diet-icon-badge.is-nonveg {
+  background: var(--color-err-tint);
+  color: var(--color-err);
+}
+
+.tg-diet-icon-badge.is-jain {
+  background: #e6f4ea;
+  color: #14532d;
+}
+
+.tg-diet-card-check {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1.5px solid var(--color-border-strong);
+  display: grid;
+  place-items: center;
+  color: transparent;
+  flex-shrink: 0;
+  transition: background var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.tg-diet-card:has(> input:checked) .tg-diet-card-check {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: #fff;
+}
+
+.tg-diet-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tg-diet-card-title {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--color-ink);
+  line-height: 1.25;
+}
+
+.tg-diet-card-desc {
+  font-size: 0.76rem;
+  color: var(--color-muted);
+  line-height: 1.35;
+}
+
+/* City select with icon */
+.tg-city-select-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.tg-city-select-wrap .tg-select {
+  padding-left: 38px;
+}
+
+/* Step 3: Refined allergen chips + collapsible address + compact summary */
+.tg-allergen-chip-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.tg-allergen-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1.5px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-ink-soft);
+  padding: 7px 13px;
+  border-radius: var(--radius-pill);
+  font-size: 0.83rem;
+  font-weight: 600;
+  min-height: 40px;
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-standard),
+    background var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.tg-allergen-chip:hover {
+  border-color: var(--color-border-strong);
+}
+
+.tg-allergen-chip > input[type="checkbox"] {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.tg-allergen-chip:has(> input:focus-visible) {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.tg-allergen-chip:has(> input:checked) {
+  border-color: var(--color-accent);
+  background: var(--color-accent-tint);
+  color: var(--color-accent-hover);
+}
+
+.tg-opt-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: 0;
+  padding: 6px 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--color-accent-hover);
+  min-height: 38px;
+}
+
+.tg-opt-toggle:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.tg-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+  padding: 10px 0;
+  margin: var(--space-3) 0;
+  border-top: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border);
+  font-size: 0.81rem;
+  color: var(--color-ink-soft);
+}
+
+.tg-summary-strip strong {
+  color: var(--color-ink);
+}
+
+.tg-auth-safety-note {
+  margin: 0 0 var(--space-4);
+  font-size: 0.77rem;
+  line-height: 1.45;
+  color: var(--color-muted);
+}
+
+.tg-step-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: var(--space-4);
+}
+
+.tg-step-actions .tg-btn-primary {
+  flex: 1;
+}
+
+.tg-auth-footer {
+  margin: var(--space-5) 0 0;
+  font-size: 0.9rem;
+  color: var(--color-muted);
+  text-align: center;
+}
+
+/* Responsive (1440 / 1024 / 768 / 390 / 360) */
+@media (max-width: 900px) {
+  .tg-auth-page {
+    grid-template-columns: 1fr;
+  }
+  .tg-auth-hero-panel {
+    display: none;
+  }
+  .tg-auth-form-pane {
+    justify-content: flex-start;
+    padding: var(--space-6) var(--space-4) var(--space-8);
+  }
+  .tg-auth-mob-brand {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+}
+
+@media (max-width: 390px) {
+  .tg-auth-form-pane {
+    padding: var(--space-5) 14px var(--space-7);
+  }
+  .tg-diet-grid {
+    grid-template-columns: 1fr;
+  }
+  .tg-diet-card {
+    min-height: 0;
+    padding: 11px 12px;
+  }
+  .tg-progress-labels span {
+    font-size: 0.69rem;
+  }
+}

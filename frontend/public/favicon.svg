@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Twiggy Genie">
+  <rect width="32" height="32" rx="8" fill="#C2410C"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" transform="translate(4 4)">
+    <path d="M12 4c4.5 0 8 3.2 8 7.5H4C4 7.2 7.5 4 12 4Z"/>
+    <path d="M2.5 14.5h19"/>
+    <path d="M5.5 18.5h13a2 2 0 0 0 2-2h-17a2 2 0 0 0 2 2Z"/>
+  </g>
+</svg>

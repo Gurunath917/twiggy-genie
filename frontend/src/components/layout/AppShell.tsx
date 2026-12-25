@@ -11,6 +11,7 @@ import {
   HomeIcon,
   PinIcon,
   ReceiptIcon,
+  UserIcon,
 } from "../ui/Icons";
 
 export function AppShell() {
@@ -71,10 +72,12 @@ export function AppShell() {
             <Link
               to="/preferences"
               className="tg-pref-pill"
-              aria-label={`Dietary preferences: ${prefSummary}`}
+              aria-label={isAuth ? `Account and dining preferences: ${prefSummary}` : "Account and dining preferences"}
             >
+              <UserIcon className="tg-pref-icon" />
               <span className="tg-pref-dot" aria-hidden="true" />
               <span className="tg-pref-text">{prefSummary}</span>
+              <span className="tg-pref-mob-label" aria-hidden="true">Prefs</span>
             </Link>
 
             {isAuth ? (

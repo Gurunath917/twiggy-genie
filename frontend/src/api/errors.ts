@@ -75,6 +75,10 @@ export function getConsumerErrorMessage(code: string, status?: number): string {
       return "This dish doesn't match your dietary preferences.";
     case "RESTAURANT_CLOSED":
       return "This kitchen is currently closed.";
+    case "RESTAURANT_NOT_FOUND":
+      return "We couldn't find that kitchen. It may no longer be listed.";
+    case "NOT_FOUND":
+      return "We couldn't find what you were looking for.";
     default:
       if (status === 401) {
         return "Your session has expired. Please sign in again.";

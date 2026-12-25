@@ -324,7 +324,11 @@ describe("Authentication concurrency and stale-session hardening", () => {
 
     fireEvent.change(screen.getByLabelText("Username"), { target: { value: "new_diner" } });
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "ValidPass!123" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("heading", { name: "What fits your plate?" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("heading", { name: "Make it yours." })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Create my account" }));
 
     expect(await screen.findByText(/your account was created/i)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Go to Sign in" })).toHaveAttribute("href", "/login");

@@ -31,10 +31,18 @@ describe("Application shell, navigation, and safe routing", () => {
     expect(screen.getAllByRole("img").length).toBeGreaterThanOrEqual(9);
   });
 
-  it("renders honest placeholder on upcoming M7.4 Genie route without simulating AI", () => {
+  it("renders honest placeholder on upcoming Genie route without simulating AI or milestone jargon", () => {
     renderPath("/genie");
     expect(screen.getByRole("heading", { name: "Genie Concierge" })).toBeInTheDocument();
-    expect(screen.getByText(/scheduled for m7\.4/i)).toBeInTheDocument();
+    expect(screen.getByText(/coming soon\./i)).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/M7\.\d/);
+  });
+
+  it("exposes accessible preferences/account control on header", () => {
+    renderPath("/");
+    expect(
+      screen.getByRole("link", { name: /account and dining preferences/i }),
+    ).toBeInTheDocument();
   });
 
   it("renders 404 not-found page on unknown routes", () => {
@@ -68,6 +76,6 @@ describe("Application shell, navigation, and safe routing", () => {
 
   it("redirects unauthenticated access on protected routes to Sign in", async () => {
     renderPath("/orders");
-    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Welcome back to your table." })).toBeInTheDocument();
   });
 });

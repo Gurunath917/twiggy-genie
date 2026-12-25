@@ -13,8 +13,10 @@ interface BaseFieldProps {
   error?: string;
 }
 
-export interface InputFieldProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "id">, BaseFieldProps {
+export interface InputFieldProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "id" | "prefix">, BaseFieldProps {
   passwordToggle?: boolean;
+  leadingIcon?: ReactNode;
+  prefix?: string;
 }
 
 export function InputField({
@@ -23,6 +25,8 @@ export function InputField({
   hint,
   error,
   passwordToggle = false,
+  leadingIcon,
+  prefix,
   type = "text",
   className = "",
   ...rest
@@ -32,17 +36,57 @@ export function InputField({
   const errId = error ? `${id}-error` : undefined;
   const describedBy = [hintId, errId].filter(Boolean).join(" ") || undefined;
   const effectiveType = passwordToggle ? (revealed ? "text" : "password") : type;
+  const hasLeading = Boolean(leadingIcon || prefix);
+
+  const inputClasses = [
+    "tg-input",
+    hasLeading ? "has-leading" : "",
+    passwordToggle ? "has-toggle" : "",
+    className,
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   const inputEl = (
     <input
       id={id}
       type={effectiveType}
-      className={`tg-input ${className}`.trim()}
+      className={inputClasses}
       aria-invalid={error ? true : undefined}
       aria-describedby={describedBy}
       {...rest}
     />
   );
+
+  const wrappedInput =
+    passwordToggle || hasLeading ? (
+      <div className="tg-input-wrap">
+        {leadingIcon && (
+          <span className="tg-input-leading" aria-hidden="true">
+            {leadingIcon}
+          </span>
+        )}
+        {!leadingIcon && prefix && (
+          <span className="tg-input-leading tg-input-prefix" aria-hidden="true">
+            {prefix}
+          </span>
+        )}
+        {inputEl}
+        {passwordToggle && (
+          <button
+            type="button"
+            className="tg-pw-toggle"
+            aria-pressed={revealed}
+            aria-label={revealed ? "Hide password" : "Show password"}
+            onClick={() => setRevealed((prev) => !prev)}
+          >
+            {revealed ? "Hide" : "Show"}
+          </button>
+        )}
+      </div>
+    ) : (
+      inputEl
+    );
 
   return (
     <div className="tg-field">
@@ -54,22 +98,7 @@ export function InputField({
           {hint}
         </span>
       )}
-      {passwordToggle ? (
-        <div className="tg-input-wrap">
-          {inputEl}
-          <button
-            type="button"
-            className="tg-pw-toggle"
-            aria-pressed={revealed}
-            aria-label={revealed ? "Hide password" : "Show password"}
-            onClick={() => setRevealed((prev) => !prev)}
-          >
-            {revealed ? "Hide" : "Show"}
-          </button>
-        </div>
-      ) : (
-        inputEl
-      )}
+      {wrappedInput}
       {error && (
         <span id={errId} className="tg-field-error" role="alert">
           {error}

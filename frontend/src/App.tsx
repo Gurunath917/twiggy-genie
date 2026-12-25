@@ -8,16 +8,18 @@ import { MilestonePlaceholder } from "./pages/MilestonePlaceholder";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { PreferencesPage } from "./pages/PreferencesPage";
 import { RegisterPage } from "./pages/RegisterPage";
+import { RestaurantMenuPage } from "./pages/RestaurantMenuPage";
+import { RestaurantsPage } from "./pages/RestaurantsPage";
 import { AuthProvider } from "./state/AuthContext";
 import { ToastProvider } from "./state/ToastContext";
 
 export function AppRoutes() {
   return (
     <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/register" element={<RegisterPage />} />
       <Route element={<AppShell />}>
         <Route index element={<HomePage />} />
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="/register" element={<RegisterPage />} />
         <Route
           path="/preferences"
           element={
@@ -29,21 +31,17 @@ export function AppRoutes() {
         <Route
           path="/restaurants"
           element={
-            <MilestonePlaceholder
-              title="Discover kitchens"
-              description="Open kitchens across your city with dietary and allergen screening."
-              milestone="M7.2"
-            />
+            <ProtectedRoute>
+              <RestaurantsPage />
+            </ProtectedRoute>
           }
         />
         <Route
           path="/restaurants/:id"
           element={
-            <MilestonePlaceholder
-              title="Kitchen menu"
-              description="Filtered dishes matched deterministically to your dining profile."
-              milestone="M7.2"
-            />
+            <ProtectedRoute>
+              <RestaurantMenuPage />
+            </ProtectedRoute>
           }
         />
         <Route
@@ -52,8 +50,7 @@ export function AppRoutes() {
             <ProtectedRoute>
               <MilestonePlaceholder
                 title="Your basket"
-                description="Review selected dishes, budget alerts, and restaurant switching confirmation."
-                milestone="M7.3"
+                description="Review selected dishes, budget notices, and kitchen switching confirmation."
               />
             </ProtectedRoute>
           }
@@ -65,7 +62,6 @@ export function AppRoutes() {
               <MilestonePlaceholder
                 title="Order review & approval"
                 description="Dedicated approval step for reviewing exact order totals before placement."
-                milestone="M7.3"
               />
             </ProtectedRoute>
           }
@@ -76,8 +72,7 @@ export function AppRoutes() {
             <ProtectedRoute>
               <MilestonePlaceholder
                 title="Your orders"
-                description="Persisted order history and status timelines."
-                milestone="M7.3"
+                description="Saved order history and status timelines."
               />
             </ProtectedRoute>
           }
@@ -89,7 +84,6 @@ export function AppRoutes() {
               <MilestonePlaceholder
                 title="Order details"
                 description="Order status timeline and eligible cancellation."
-                milestone="M7.3"
               />
             </ProtectedRoute>
           }
@@ -100,7 +94,6 @@ export function AppRoutes() {
             <MilestonePlaceholder
               title="Genie Concierge"
               description="Dedicated conversational meal discovery and ordering workspace."
-              milestone="M7.4"
             />
           }
         />

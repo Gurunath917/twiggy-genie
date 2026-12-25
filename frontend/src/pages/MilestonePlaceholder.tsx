@@ -5,24 +5,22 @@ import { Container, PageHeading } from "../components/ui/Layout";
 export interface MilestonePlaceholderProps {
   title: string;
   description: string;
-  milestone: string;
 }
 
 /**
- * Honest temporary placeholder for routes implemented in M7.2–M7.4.
+ * Honest consumer-facing placeholder for upcoming features.
  * Never simulates working commerce, chat, or order actions.
  */
 export function MilestonePlaceholder({
   title,
   description,
-  milestone,
 }: MilestonePlaceholderProps) {
   return (
     <Container className="tg-page">
       <PageHeading title={title} description={description} />
       <EmptyState
-        title={`Scheduled for ${milestone}`}
-        message="This screen's live backend connection is part of an upcoming milestone and is intentionally not simulated here."
+        title="Coming soon."
+        message="This feature is on the way and isn't available just yet."
         action={
           <div style={{ display: "flex", gap: "10px", justifyContent: "center", flexWrap: "wrap" }}>
             <Link to="/" className="tg-btn tg-btn-primary">

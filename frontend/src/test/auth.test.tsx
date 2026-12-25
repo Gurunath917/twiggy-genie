@@ -55,7 +55,7 @@ describe("Authentication flows", () => {
     });
 
     renderAt("/preferences");
-    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Welcome back to your table." })).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Username"), { target: { value: "sample_diner" } });
     const pwInput = screen.getByLabelText("Password");
@@ -96,15 +96,21 @@ describe("Authentication flows", () => {
     renderAt("/register");
     fireEvent.change(screen.getByLabelText("Username"), { target: { value: "ab" } });
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "short" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
     expect(await screen.findByText(/^Use 3–64 lowercase/i)).toBeInTheDocument();
-    expect(screen.getByText(/8–128 non-blank/i)).toBeInTheDocument();
+    expect(screen.getByText(/^Password must be 8–128 non-blank/i)).toBeInTheDocument();
     expect(fetchSpy).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText("Username"), { target: { value: "taken_user" } });
     fireEvent.change(screen.getByLabelText("Password"), { target: { value: "ValidPass!123" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("heading", { name: "What fits your plate?" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("heading", { name: "Make it yours." })).toBeInTheDocument();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Create my account" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/already taken/i);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
@@ -120,7 +126,7 @@ describe("Authentication flows", () => {
     );
 
     renderAt("/preferences");
-    expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Welcome back to your table." })).toBeInTheDocument();
     await waitFor(() => expect(getStoredToken()).toBeNull());
   });
 });

@@ -1,0 +1,905 @@
+/* Twiggy Genie — M7.2 Restaurant Discovery & Menu Styles (Concept D v2) */
+
+/* Hero craving entry point (navigates safely to /genie; never simulates AI) */
+.tg-hero-crave {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--color-surface);
+  border: 1.5px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  padding: 5px 5px 5px 14px;
+  box-shadow: var(--shadow-sm);
+  margin-bottom: var(--space-4);
+  max-width: 540px;
+}
+
+.tg-hero-crave:focus-within {
+  border-color: var(--color-accent);
+}
+
+.tg-hero-crave-icon {
+  color: var(--color-muted);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.tg-hero-crave input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  min-height: 44px;
+  font-size: 0.95rem;
+}
+
+.tg-hero-crave input:focus {
+  outline: none;
+}
+
+.tg-q-pill {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  border: 1px solid var(--color-border);
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--color-ink-soft);
+  padding: 6px 13px;
+  border-radius: var(--radius-pill);
+  font-size: 0.82rem;
+  font-weight: 500;
+  min-height: 36px;
+  transition: border-color var(--duration-fast) var(--ease-standard),
+    background var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.tg-q-pill:hover {
+  border-color: var(--color-accent);
+  background: var(--color-accent-tint);
+  color: var(--color-accent-hover);
+}
+
+/* Interactive Cuisine Selector */
+.tg-cuisine-btn {
+  border: 0;
+  background: transparent;
+  padding: 0 0 6px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.tg-cuisine-img {
+  border: 2px solid transparent;
+  transition: border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
+}
+
+.tg-cuisine-btn[aria-pressed="true"] .tg-cuisine-img {
+  border-color: var(--color-accent);
+  box-shadow: 0 4px 14px rgba(194, 65, 12, 0.2);
+}
+
+.tg-cuisine-btn[aria-pressed="true"] span {
+  color: var(--color-accent-hover);
+  font-weight: 700;
+}
+
+/* Discovery Filter Panel */
+.tg-filter-panel {
+  margin: var(--space-4) 0 var(--space-5);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.tg-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+}
+
+.tg-primary-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tg-filters-toggle {
+  display: none;
+}
+
+.tg-filter-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  margin-top: 12px;
+}
+
+.tg-active-filters-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.tg-search-field {
+  position: relative;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.tg-search-icon {
+  position: absolute;
+  left: 13px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--color-muted);
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.tg-search-input {
+  padding-left: 40px;
+}
+
+.tg-inline-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 auto;
+}
+
+.tg-inline-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.83rem;
+  font-weight: 600;
+  color: var(--color-ink-soft);
+  white-space: nowrap;
+}
+
+.tg-select-compact {
+  width: auto;
+  min-width: 158px;
+  padding: 8px 12px;
+  min-height: 44px;
+}
+
+.tg-filter-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.tg-f-chip {
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-ink-soft);
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  font-size: 0.83rem;
+  font-weight: 600;
+  min-height: 38px;
+  transition: background var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.tg-f-chip:hover {
+  border-color: var(--color-border-strong);
+}
+
+.tg-f-chip[aria-pressed="true"] {
+  background: var(--color-ink);
+  color: #fff;
+  border-color: var(--color-ink);
+}
+
+.tg-soft-budget-note {
+  font-size: 0.8rem;
+  color: var(--color-muted);
+}
+
+.tg-active-filters {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tg-cross-city-note {
+  margin-top: 14px;
+  margin-bottom: 0;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+/* Restaurant Grid & Cards */
+.tg-rest-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px 20px;
+}
+
+.tg-rest-card {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  background: transparent;
+  position: relative;
+  border-radius: var(--radius-md);
+}
+
+.tg-rest-card:has(a.tg-card-link:focus-visible) {
+  outline: var(--focus-ring);
+  outline-offset: 4px;
+}
+
+.tg-rest-card a.tg-card-link:focus-visible {
+  outline: none;
+}
+
+.tg-rest-card a.tg-card-link {
+  text-decoration: none;
+  color: inherit;
+}
+
+.tg-rest-card a.tg-card-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-md);
+}
+
+.tg-rest-card.is-closed {
+  opacity: 0.78;
+}
+
+.tg-rest-media {
+  aspect-ratio: 16 / 10;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--color-surface-sand);
+  position: relative;
+  margin-bottom: 9px;
+}
+
+.tg-rest-media img {
+  transition: transform 240ms var(--ease-standard);
+}
+
+.tg-rest-card:has(a.tg-card-link:hover) .tg-rest-media img {
+  transform: scale(1.025);
+}
+
+.tg-rest-card.is-closed .tg-rest-media img {
+  filter: grayscale(0.55);
+}
+
+.tg-media-pill {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: var(--radius-xs);
+  color: #fff;
+  background: rgba(22, 101, 52, 0.92);
+}
+
+.tg-media-pill.is-closed {
+  background: var(--color-err);
+}
+
+.tg-rest-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.tg-rest-name {
+  font-family: var(--font-display);
+  font-size: 1.18rem;
+  font-weight: 700;
+  line-height: 1.25;
+  margin: 0;
+}
+
+.tg-rating-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--color-safe-tint);
+  color: var(--color-safe);
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 3px 7px;
+  border-radius: var(--radius-xs);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.tg-rest-content {
+  flex: 1;
+}
+
+.tg-rest-meta {
+  font-size: 0.82rem;
+  color: var(--color-muted);
+  margin: 3px 0 0;
+}
+
+.tg-rest-desc {
+  font-size: 0.84rem;
+  color: var(--color-ink-soft);
+  margin: 6px 0 10px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.tg-rest-foot {
+  margin-top: auto;
+  padding-top: 9px;
+  border-top: 1px solid var(--color-border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  color: var(--color-muted);
+}
+
+.tg-rest-eta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tg-rest-cta {
+  font-weight: 600;
+  color: var(--color-accent-hover);
+  white-space: nowrap;
+}
+
+.tg-empty-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+/* Skeleton loading cards */
+.tg-rest-skel-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tg-skel-block {
+  border-radius: var(--radius-sm);
+  background-color: #ece5db;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .tg-skeleton-grid[aria-busy="true"] .tg-skel-block {
+    background-image: linear-gradient(
+      110deg,
+      transparent 20%,
+      rgba(255, 255, 255, 0.55) 50%,
+      transparent 80%
+    );
+    background-size: 200% 100%;
+    animation: tg-shimmer 1.6s linear infinite;
+  }
+}
+
+@media (forced-colors: active) {
+  .tg-skeleton-grid[aria-busy="true"] .tg-skel-block {
+    forced-color-adjust: none;
+    background-color: GrayText;
+    background-image: none;
+  }
+}
+
+.tg-skel-media {
+  aspect-ratio: 16 / 10;
+  border-radius: var(--radius-md);
+}
+
+.tg-skel-title {
+  height: 22px;
+  width: 68%;
+}
+
+.tg-skel-line {
+  height: 14px;
+  width: 92%;
+}
+
+.tg-skel-line-short {
+  height: 14px;
+  width: 48%;
+}
+
+/* Results summary header */
+.tg-results-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: var(--space-4);
+  font-size: 0.85rem;
+  color: var(--color-muted);
+}
+
+/* Restaurant Menu Page */
+.tg-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--color-ink-soft);
+  margin-bottom: var(--space-4);
+  min-height: 38px;
+}
+
+.tg-back-link:hover {
+  color: var(--color-accent-hover);
+}
+
+.tg-menu-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(220px, 0.55fr);
+  gap: var(--space-5);
+  align-items: center;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4) var(--space-5);
+  box-shadow: var(--shadow-sm);
+  margin-bottom: var(--space-4);
+}
+
+.tg-menu-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tg-menu-hero h1 {
+  font-family: var(--font-display);
+  font-size: clamp(1.45rem, 2.4vw, 1.95rem);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  margin: 0;
+}
+
+.tg-menu-meta-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin: 7px 0 0;
+  font-size: 0.85rem;
+  color: var(--color-muted);
+}
+
+.tg-menu-desc {
+  margin: 8px 0 0;
+  color: var(--color-ink-soft);
+  font-size: 0.9rem;
+  max-width: 64ch;
+  overflow-wrap: anywhere;
+}
+
+.tg-menu-figure {
+  margin: 0;
+}
+
+.tg-menu-img-wrap {
+  aspect-ratio: 16 / 9;
+  max-height: 164px;
+  width: 100%;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--color-surface-sand);
+}
+
+.tg-menu-figure figcaption {
+  margin-top: 4px;
+  font-size: 0.72rem;
+  color: var(--color-muted);
+}
+
+.tg-safety-banner {
+  background: var(--color-safe-tint);
+  border: 1px solid var(--color-safe-border);
+  color: var(--color-safe);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3) var(--space-4);
+  font-size: 0.85rem;
+  margin-bottom: var(--space-4);
+}
+
+.tg-safety-banner p {
+  margin: 0;
+}
+
+.tg-safety-banner p + p {
+  margin-top: 4px;
+  color: var(--color-ink-soft);
+  font-size: 0.8rem;
+}
+
+.tg-menu-filters {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+
+.tg-menu-search-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.tg-menu-search-bar .tg-field {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.tg-menu-filters-toggle {
+  min-height: 44px;
+  flex-shrink: 0;
+}
+
+.tg-menu-advanced {
+  margin-top: 12px;
+}
+
+.tg-menu-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(120px, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+
+.tg-menu-filter-grid .tg-field {
+  margin-bottom: 0;
+}
+
+.tg-menu-filter-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+}
+
+.tg-allergen-exclude-group {
+  border: 0;
+  padding: 0;
+  margin: 12px 0 0;
+}
+
+.tg-allergen-exclude-group legend {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--color-ink-soft);
+  margin-bottom: 6px;
+}
+
+/* Dish Rows (compact editorial two-column menu) */
+.tg-dish-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 32px;
+  border-top: 1px solid var(--color-border);
+}
+
+.tg-dish-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--color-border);
+  min-width: 0;
+}
+
+.tg-dish-row.is-closed-menu {
+  opacity: 0.8;
+}
+
+.tg-dish-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tg-dish-flags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.tg-diet-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tg-diet-mark {
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--color-safe);
+  border-radius: 3px;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.tg-diet-mark::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-safe);
+}
+
+.tg-diet-mark.is-egg {
+  border-color: var(--color-egg);
+}
+
+.tg-diet-mark.is-egg::after {
+  background: var(--color-egg);
+}
+
+.tg-diet-mark.is-nonveg {
+  border-color: var(--color-err);
+}
+
+.tg-diet-mark.is-nonveg::after {
+  width: 0;
+  height: 0;
+  border-radius: 0;
+  background: transparent;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-bottom: 7px solid var(--color-err);
+}
+
+.tg-diet-label {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--color-ink-soft);
+}
+
+.tg-dish-title {
+  font-family: var(--font-display);
+  font-size: 1.04rem;
+  font-weight: 700;
+  line-height: 1.3;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.tg-dish-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  font-size: 0.8rem;
+  color: var(--color-muted);
+}
+
+.tg-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tg-spice-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tg-spice-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.tg-spice-pip {
+  width: 4px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--color-border-strong);
+}
+
+.tg-spice-pip.on {
+  background: var(--color-accent);
+}
+
+.tg-spice-text {
+  font-size: 0.78rem;
+  color: var(--color-ink-soft);
+}
+
+.tg-dish-allergens {
+  margin-top: 2px;
+}
+
+.tg-allergen-list {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.76rem;
+}
+
+.tg-allergen-prefix {
+  color: var(--color-muted);
+  font-weight: 600;
+}
+
+.tg-allergen-missing {
+  font-size: 0.76rem;
+  color: var(--color-muted);
+  font-style: italic;
+}
+
+.tg-dish-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+  text-align: right;
+}
+
+.tg-dish-price {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--color-ink);
+}
+
+.tg-order-boundary {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--color-muted);
+  background: var(--color-surface-sand);
+  padding: 3px 8px;
+  border-radius: var(--radius-xs);
+  white-space: nowrap;
+}
+
+/* Responsive Breakpoints (1440 / 1024 / 768 / 390) */
+@media (max-width: 1080px) {
+  .tg-rest-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tg-menu-filter-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 860px) {
+  .tg-menu-hero {
+    grid-template-columns: 1fr;
+    padding: var(--space-4);
+    gap: 12px;
+  }
+  .tg-menu-img-wrap {
+    max-height: 148px;
+  }
+  .tg-dish-grid {
+    grid-template-columns: 1fr;
+  }
+  .tg-active-filters {
+    margin-left: 0;
+    width: 100%;
+  }
+}
+
+@media (max-width: 640px) {
+  .tg-filters-toggle {
+    display: inline-flex;
+  }
+  .tg-filter-secondary {
+    display: none;
+    padding-top: 12px;
+    border-top: 1px solid var(--color-border);
+  }
+  .tg-filter-secondary.is-open {
+    display: flex;
+  }
+  .tg-menu-advanced {
+    display: none;
+    padding-top: 12px;
+    border-top: 1px solid var(--color-border);
+  }
+  .tg-menu-advanced.is-open {
+    display: block;
+  }
+  .tg-primary-controls {
+    width: 100%;
+    flex-wrap: nowrap;
+  }
+  .tg-primary-controls .tg-inline-select {
+    flex: 1;
+    min-width: 0;
+    justify-content: flex-start;
+  }
+  .tg-menu-img-wrap {
+    max-height: 132px;
+  }
+  .tg-rest-grid {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+  .tg-menu-filter-grid {
+    grid-template-columns: 1fr;
+  }
+  .tg-inline-select {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .tg-select-compact {
+    flex: 1;
+    min-width: 0;
+    max-width: 240px;
+  }
+  .tg-hero-crave {
+    flex-wrap: nowrap;
+  }
+}
+
+@media (max-width: 480px) {
+  .tg-city-label-text {
+    position: absolute;
+    clip-path: inset(50%);
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    border: 0;
+    white-space: nowrap;
+  }
+  .tg-primary-controls .tg-select-compact {
+    max-width: none;
+    width: 100%;
+  }
+}
