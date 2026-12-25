@@ -312,14 +312,14 @@ class TestOrderRestEndpoints(unittest.TestCase):
 
         schema = self.app.openapi()
         paths = schema["paths"]
-        self.assertEqual(len(paths), 16)
+        self.assertEqual(len(paths), 17)
         ops = sorted(
             f"{m.upper()} {p}"
             for p, item in paths.items()
             for m in item.keys()
             if m.lower() in {"get", "post", "patch", "put", "delete"}
         )
-        self.assertEqual(len(ops), 20)
+        self.assertEqual(len(ops), 21)
         self.assertEqual(
             ops,
             [
@@ -339,6 +339,7 @@ class TestOrderRestEndpoints(unittest.TestCase):
                 "POST /api/auth/login",
                 "POST /api/auth/register",
                 "POST /api/cart/items",
+                "POST /api/chat",
                 "POST /api/orders",
                 "POST /api/orders/confirmations/{confirmation_id}/consent",
                 "POST /api/orders/preview",
@@ -359,7 +360,7 @@ class TestOrderRestEndpoints(unittest.TestCase):
             if m.lower() in {"get", "post", "patch", "put", "delete"} and op.get("security")
         ]
         self.assertEqual(len(pub_ops), 4)
-        self.assertEqual(len(auth_ops), 16)
+        self.assertEqual(len(auth_ops), 17)
 
         op_ids = [
             op["operationId"]

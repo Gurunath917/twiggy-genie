@@ -267,11 +267,11 @@ class TestMCPFoundation(MCPTestCase):
             self.assert_unauthenticated(await http.get("/api/me"))
             self.assertEqual((await http.get("/api/me", headers=bearer(self.token))).status_code, 200)
             paths = (await http.get("/openapi.json")).json()["paths"]
-            self.assertEqual(len(paths), 16)
+            self.assertEqual(len(paths), 17)
             self.assertTrue(all(path.startswith("/api/") for path in paths))
             operations = [op for item in paths.values() for op in item.values()]
-            self.assertEqual(len(operations), 20)
-            self.assertEqual(sum(bool(op.get("security")) for op in operations), 16)
+            self.assertEqual(len(operations), 21)
+            self.assertEqual(sum(bool(op.get("security")) for op in operations), 17)
 
     async def test_concurrent_sdk_clients_isolate_identity_and_service_transactions(self):
         server = create_server()

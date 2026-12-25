@@ -1002,7 +1002,7 @@ class TestRestaurantRestEndpoints(unittest.TestCase):
 
     def test_08_failure_handling_and_openapi_contract(self) -> None:
         with TestClient(self.app, raise_server_exceptions=False) as client:
-            # OpenAPI contract: 16 unique paths, 20 HTTP operations, HTTPBearer on routes
+            # OpenAPI contract: 17 unique paths, 21 HTTP operations, HTTPBearer on routes
             schema = client.get("/openapi.json").json()
             paths = schema["paths"]
             self.assertEqual(
@@ -1013,6 +1013,7 @@ class TestRestaurantRestEndpoints(unittest.TestCase):
                     "/api/cart",
                     "/api/cart/items",
                     "/api/cart/items/{dish_id}",
+                    "/api/chat",
                     "/api/health",
                     "/api/health/db",
                     "/api/me",
@@ -1051,6 +1052,7 @@ class TestRestaurantRestEndpoints(unittest.TestCase):
                     "POST /api/auth/login",
                     "POST /api/auth/register",
                     "POST /api/cart/items",
+                    "POST /api/chat",
                     "POST /api/orders",
                     "POST /api/orders/confirmations/{confirmation_id}/consent",
                     "POST /api/orders/preview",

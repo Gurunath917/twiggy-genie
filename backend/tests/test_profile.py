@@ -1187,6 +1187,7 @@ class TestUserProfileAndAuthorization(unittest.TestCase):
                         "/api/cart",
                         "/api/cart/items",
                         "/api/cart/items/{dish_id}",
+                        "/api/chat",
                         "/api/health",
                         "/api/health/db",
                         "/api/me",
@@ -1200,7 +1201,7 @@ class TestUserProfileAndAuthorization(unittest.TestCase):
                         "/api/restaurants/{id}/menu",
                     ],
                 )
-                # Exactly 20 operations across 16 paths
+                # Exactly 21 operations across 17 paths
                 ops = sorted(
                     f"{method.upper()} {path}"
                     for path, item in paths.items()
@@ -1226,6 +1227,7 @@ class TestUserProfileAndAuthorization(unittest.TestCase):
                         "POST /api/auth/login",
                         "POST /api/auth/register",
                         "POST /api/cart/items",
+                        "POST /api/chat",
                         "POST /api/orders",
                         "POST /api/orders/confirmations/{confirmation_id}/consent",
                         "POST /api/orders/preview",
