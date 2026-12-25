@@ -1,6 +1,28 @@
-"""Genie agent foundation: provider-independent async LLM client and chat types."""
+"""Genie agent foundation: LLM client, chat types, MCP adapter, and orchestrator."""
 
 from app.agent.llm_client import LLMClient, LLMError, build_llm_client
+from app.agent.mcp_adapter import (
+    EXPECTED_TOOL_NAMES,
+    InProcessMCPExecutor,
+    MCPToolExecutor,
+    ToolExecutionResult,
+)
+from app.agent.orchestrator import (
+    AgentContext,
+    AgentEvent,
+    AgentTurnResult,
+    CartUpdatedEvent,
+    ConfirmationCreatedEvent,
+    GenieOrchestrator,
+    MessageDeltaEvent,
+    OrderUpdatedEvent,
+    ToolAuditRecord,
+    ToolCallEvent,
+    ToolResultEvent,
+    TurnCompletedEvent,
+    TurnErrorEvent,
+)
+from app.agent.prompts import ProfileDigest, build_initial_messages, build_system_prompt
 from app.agent.types import (
     AssistantMessage,
     ChatMessage,
@@ -19,21 +41,41 @@ from app.agent.types import (
 )
 
 __all__ = [
+    "AgentContext",
+    "AgentEvent",
+    "AgentTurnResult",
     "AssistantMessage",
+    "CartUpdatedEvent",
     "ChatMessage",
     "CompletionResult",
+    "ConfirmationCreatedEvent",
+    "EXPECTED_TOOL_NAMES",
+    "GenieOrchestrator",
+    "InProcessMCPExecutor",
     "LLMClient",
     "LLMError",
+    "MCPToolExecutor",
+    "MessageDeltaEvent",
+    "OrderUpdatedEvent",
+    "ProfileDigest",
     "StreamCompleted",
     "StreamEvent",
     "SystemMessage",
     "TextDelta",
+    "ToolAuditRecord",
     "ToolCall",
+    "ToolCallEvent",
+    "ToolExecutionResult",
+    "ToolResultEvent",
     "ToolResultMessage",
     "ToolSpec",
+    "TurnCompletedEvent",
+    "TurnErrorEvent",
     "UsageStats",
     "UserMessage",
+    "build_initial_messages",
     "build_llm_client",
+    "build_system_prompt",
     "serialize_chat_messages",
     "serialize_tool_specs",
 ]
