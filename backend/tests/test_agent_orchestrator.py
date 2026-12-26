@@ -738,14 +738,18 @@ class TestAgentOrchestratorUnit(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(set(row.keys()), expected_r_keys)
             self.assertNotIn("eta_source", row)
             self.assertNotIn("description", row)
+        self.assertIn("travel time only", r_model["eta_note"])
+        self.assertIn("prep_minutes", r_model["eta_note"])
+        self.assertNotIn("eta_note", r_res.structured)
         self.assertEqual(len(r_res.structured["restaurants"]), 8)
         self.assertEqual(r_res.structured["restaurants"][0]["eta_source"], "city_centroid")
 
-        # Empty search result omits truncation_note.
+        # Empty search result omits truncation_note and eta_note.
         r_empty = _project_success("search_restaurants", {"restaurants": []}, is_read_only=True)
         r_empty_model = json.loads(r_empty.model_payload_json)
         self.assertEqual((r_empty_model["total_count"], r_empty_model["returned_count"], r_empty_model["truncated"]), (0, 0, False))
         self.assertNotIn("truncation_note", r_empty_model)
+        self.assertNotIn("eta_note", r_empty_model)
 
         # Unsorted menu: low-ID expensive dishes must NOT evict high-ID affordable dishes.
         raw_dishes = [
@@ -802,22 +806,25 @@ class TestAgentOrchestratorUnit(unittest.IsolatedAsyncioTestCase):
         )
         expected_d_keys = {
             "id", "name", "price", "veg_type", "allergens",
-            "jain_friendly", "spice_level", "rating",
+            "jain_friendly", "spice_level", "prep_minutes", "rating",
         }
+        expected_prep_by_id = {d["id"]: d["prep_minutes"] for d in raw_dishes}
         for dish in m_model["dishes"]:
             self.assertEqual(set(dish.keys()), expected_d_keys)
-            self.assertNotIn("prep_minutes", dish)
+            self.assertEqual(dish["prep_minutes"], expected_prep_by_id[dish["id"]])
+        self.assertIn("separate from restaurant travel eta_minutes", m_model["eta_note"])
+        self.assertNotIn("eta_note", m_res.structured)
         # Verify Jain, spice, allergen, and dietary fields preserved verbatim.
         d9 = m_model["dishes"][0]
-        self.assertEqual((d9["veg_type"], d9["jain_friendly"], d9["spice_level"], d9["allergens"]), ("veg", False, 3, ["dairy"]))
+        self.assertEqual((d9["veg_type"], d9["jain_friendly"], d9["spice_level"], d9["allergens"], d9["prep_minutes"]), ("veg", False, 3, ["dairy"], 15))
         d8 = m_model["dishes"][1]
-        self.assertEqual((d8["jain_friendly"], d8["allergens"]), (True, []))
+        self.assertEqual((d8["jain_friendly"], d8["allergens"], d8["prep_minutes"]), (True, [], 15))
         # Authoritative structured payload retains all 11 dishes in original order with prep_minutes.
         self.assertEqual(len(m_res.structured["dishes"]), 11)
         self.assertEqual(m_res.structured["dishes"][0]["id"], "D0001")
         self.assertEqual(m_res.structured["dishes"][0]["prep_minutes"], 25)
 
-        # Empty menu omits truncation_note.
+        # Empty menu omits truncation_note and eta_note.
         m_empty = _project_success(
             "get_menu",
             {"restaurant": {"id": "R017", "name": "Closed Kitchen", "city": "Pune", "open_hours": "10:00-22:00", "is_open": False}, "dishes": []},
@@ -826,6 +833,7 @@ class TestAgentOrchestratorUnit(unittest.IsolatedAsyncioTestCase):
         m_empty_model = json.loads(m_empty.model_payload_json)
         self.assertEqual((m_empty_model["total_count"], m_empty_model["returned_count"], m_empty_model["truncated"]), (0, 0, False))
         self.assertNotIn("truncation_note", m_empty_model)
+        self.assertNotIn("eta_note", m_empty_model)
 
         # Authoritative preview_order payload stays completely uncompacted (fingerprint, consent_url, eta_source).
         cid = str(uuid4())
@@ -1697,7 +1705,16 @@ class TestAgentOrchestratorIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(menu_payload["returned_count"], 8)
         self.assertTrue(menu_payload["truncated"])
         dishes = menu_payload["dishes"]
-        self.assertTrue(all(d["veg_type"] == "veg" and d["price"] <= 300 and "prep_minutes" not in d for d in dishes))
+        self.assertTrue(
+            all(
+                d["veg_type"] == "veg"
+                and d["price"] <= 300
+                and isinstance(d["prep_minutes"], int)
+                and not isinstance(d["prep_minutes"], bool)
+                and d["prep_minutes"] >= 0
+                for d in dishes
+            )
+        )
         self.assertEqual(dishes, sorted(dishes, key=lambda d: (d["price"], -d["rating"], d["id"])))
         by_id = {d["id"]: d for d in dishes}
         self.assertEqual((by_id["D0412"]["name"], by_id["D0412"]["price"]), ("Kadai Paneer (Special)", 228))
@@ -2003,6 +2020,66 @@ class TestAgentOrchestratorIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(confs), 1)
         self.assertEqual(confs[0].status, ConfirmationStatusEnum.PENDING)
         self.assertIsNone(confs[0].first_consented_at)
+
+    async def test_real_mcp_eta_semantics_and_prep_minutes_match_preview(self):
+        """Model-facing travel ETA + dish prep_minutes match authoritative preview_order ETA."""
+        uid, profile = await self._create_user(
+            diet="veg", allergens=["peanut"], city="Bengaluru", budget=500
+        )
+        search_res = await self.executor.execute(
+            uid,
+            "search_restaurants",
+            {"city": "Bengaluru", "open_only": True, "veg_safe": True},
+        )
+        self.assertTrue(search_res.ok)
+        search_model = json.loads(search_res.model_payload_json)
+        self.assertIn("travel time only", search_model["eta_note"])
+        self.assertIn("prep_minutes", search_model["eta_note"])
+        self.assertNotIn("eta_note", search_res.structured)
+        r073_travel = next(
+            r["eta_minutes"] for r in search_res.structured["restaurants"] if r["id"] == "R073"
+        )
+        r073_est = next(
+            r["eta_is_estimated"] for r in search_res.structured["restaurants"] if r["id"] == "R073"
+        )
+
+        menu_res = await self.executor.execute(
+            uid,
+            "get_menu",
+            {
+                "restaurant_id": "R073",
+                "veg_only": True,
+                "exclude_allergens": ["peanut"],
+                "max_price": 300,
+                "spice_min": 4,
+            },
+        )
+        self.assertTrue(menu_res.ok)
+        menu_model = json.loads(menu_res.model_payload_json)
+        self.assertIn("separate from restaurant travel eta_minutes", menu_model["eta_note"])
+        self.assertNotIn("eta_note", menu_res.structured)
+        d1815_model = next(d for d in menu_model["dishes"] if d["id"] == "D1815")
+        self.assertIsInstance(d1815_model["prep_minutes"], int)
+        self.assertNotIsInstance(d1815_model["prep_minutes"], bool)
+        self.assertGreater(d1815_model["prep_minutes"], 0)
+
+        prompt = build_system_prompt(ProfileDigest.from_user_profile(profile, ("peanut",)))
+        self.assertIn("travel time only", prompt)
+        self.assertIn("prep_minutes", prompt)
+        self.assertIn("Never promise a delivery-time cap using travel-only eta_minutes", prompt)
+
+        add_res = await self.executor.execute(uid, "add_to_cart", {"dish_id": "D1815", "quantity": 1})
+        self.assertTrue(add_res.ok)
+        preview_res = await self.executor.execute(uid, "preview_order", {})
+        self.assertTrue(preview_res.ok)
+        self.assertEqual(
+            preview_res.structured["eta_minutes"],
+            r073_travel + d1815_model["prep_minutes"],
+        )
+        self.assertEqual(preview_res.structured["eta_is_estimated"], r073_est)
+        async with get_session_factory()() as session:
+            orders = (await session.execute(select(Order).where(Order.user_id == uid))).scalars().all()
+        self.assertEqual(len(orders), 0)
 
 
 if __name__ == "__main__":

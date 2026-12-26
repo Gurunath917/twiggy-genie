@@ -73,6 +73,7 @@ _MODEL_DISH_FIELDS = frozenset(
         "allergens",
         "jain_friendly",
         "spice_level",
+        "prep_minutes",
         "rating",
     }
 )
@@ -177,6 +178,11 @@ def _project_success(
             "returned_count": len(shown),
             "truncated": truncated,
         }
+        if shown:
+            model_obj["eta_note"] = (
+                "eta_minutes is travel time only and excludes dish prep_minutes; "
+                "total delivery ETA is travel + max dish prep_minutes (authoritative in preview_order)."
+            )
         if truncated:
             model_obj["truncation_note"] = (
                 "Partial subset; additional matching restaurants exist."
@@ -204,6 +210,11 @@ def _project_success(
             "returned_count": len(shown),
             "truncated": truncated,
         }
+        if shown:
+            model_obj["eta_note"] = (
+                "Dish prep_minutes are separate from restaurant travel eta_minutes; "
+                "total delivery ETA is travel + max dish prep_minutes."
+            )
         if truncated:
             model_obj["truncation_note"] = (
                 "Partial subset; do not claim no compatible dishes exist from this subset."
