@@ -174,6 +174,13 @@ class Settings(BaseSettings):
     llm_max_completion_tokens: int = Field(default=1024, ge=1, le=32768)
 
     confirmation_ttl_seconds: int = 300
+    order_simulator_enabled: bool = True
+    order_simulator_poll_seconds: float = Field(default=2.0, gt=0.0, le=300.0)
+    order_simulator_batch_size: int = Field(default=50, ge=1, le=500)
+    order_simulator_accepted_seconds: int = Field(default=10, ge=0)
+    order_simulator_preparing_seconds: int = Field(default=25, ge=0)
+    order_simulator_out_for_delivery_seconds: int = Field(default=50, ge=0)
+    order_simulator_delivered_seconds: int = Field(default=90, ge=0)
     sql_echo: bool = False
     eval_enabled: bool = False
 
@@ -262,6 +269,19 @@ class Settings(BaseSettings):
         self.llm_base_url = validate_llm_base_url(
             self.llm_base_url, allow_loopback_http=(self.app_env == "test")
         )
+        if not math.isfinite(self.order_simulator_poll_seconds):
+            raise ValueError("order_simulator_poll_seconds must be a finite number.")
+        offsets = (
+            self.order_simulator_accepted_seconds,
+            self.order_simulator_preparing_seconds,
+            self.order_simulator_out_for_delivery_seconds,
+            self.order_simulator_delivered_seconds,
+        )
+        if any(offsets[i] > offsets[i + 1] for i in range(len(offsets) - 1)):
+            raise ValueError(
+                "Order simulator stage offsets must be monotonically non-decreasing "
+                "(accepted <= preparing <= out_for_delivery <= delivered)."
+            )
         return self
 
     def require_jwt_secret(self) -> str:

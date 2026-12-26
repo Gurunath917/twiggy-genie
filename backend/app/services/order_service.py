@@ -1475,10 +1475,16 @@ async def transition_order_status(
     *,
     note: str | None = None,
     expected_user_id: UUID | None = None,
-) -> OrderOut:
+    skip_locked: bool = False,
+    expected_from_status: OrderStatusEnum | None = None,
+    min_elapsed_seconds: int | None = None,
+    now: datetime | None = None,
+) -> OrderOut | None:
     """Internal guarded state-machine transition persisting status, updated_at, and OrderEvent.
 
     Restricted to trusted backend workflows; never expose directly as a public user endpoint.
+    When ``skip_locked=True``, returns ``None`` cleanly if the row is locked, missing,
+    no longer in ``expected_from_status``, or has not yet reached ``min_elapsed_seconds``.
     """
     if not isinstance(to_status, OrderStatusEnum):
         raise AppError(
@@ -1488,6 +1494,11 @@ async def transition_order_status(
             details={},
         )
     validated_note = _validate_transition_note(note)
+    fixed_now: datetime | None = None
+    if now is not None:
+        if now.tzinfo is None:
+            raise ValueError("now must be timezone-aware.")
+        fixed_now = now.astimezone(timezone.utc)
 
     try:
         async with session.begin():
@@ -1499,10 +1510,14 @@ async def transition_order_status(
                 stmt = stmt.where(Order.user_id == expected_user_id)
             order = (
                 await session.execute(
-                    stmt.with_for_update().execution_options(populate_existing=True)
+                    stmt.with_for_update(skip_locked=skip_locked).execution_options(
+                        populate_existing=True
+                    )
                 )
             ).scalar_one_or_none()
             if order is None:
+                if skip_locked:
+                    return None
                 raise AppError(
                     status_code=404,
                     code="ORDER_NOT_FOUND",
@@ -1511,8 +1526,22 @@ async def transition_order_status(
                 )
 
             current_status = order.status
+            if expected_from_status is not None and current_status != expected_from_status:
+                if skip_locked:
+                    return None
+                raise AppError(
+                    status_code=409,
+                    code="INVALID_STATE_TRANSITION",
+                    message=f"Cannot transition order from {current_status.value} to {to_status.value}.",
+                    details={
+                        "from_status": current_status.value,
+                        "to_status": to_status.value,
+                    },
+                )
             allowed_targets = _ALLOWED_ORDER_TRANSITIONS.get(current_status, frozenset())
             if to_status not in allowed_targets:
+                if skip_locked:
+                    return None
                 raise AppError(
                     status_code=409,
                     code="INVALID_STATE_TRANSITION",
@@ -1523,16 +1552,23 @@ async def transition_order_status(
                     },
                 )
 
+            effective_now = fixed_now if fixed_now is not None else await _fetch_db_clock_utc(session)
+            if min_elapsed_seconds is not None:
+                placed_at = order.placed_at
+                if placed_at.tzinfo is None:
+                    placed_at = placed_at.replace(tzinfo=timezone.utc)
+                if (effective_now - placed_at).total_seconds() < min_elapsed_seconds:
+                    return None
+
             last_occurred_at = (
                 await session.execute(
                     select(func.max(OrderEvent.occurred_at)).where(OrderEvent.order_id == order.id)
                 )
             ).scalar_one()
-            db_now = await _fetch_db_clock_utc(session)
             transition_ts = (
                 last_occurred_at
-                if last_occurred_at is not None and db_now < last_occurred_at
-                else db_now
+                if last_occurred_at is not None and effective_now < last_occurred_at
+                else effective_now
             )
 
             upd_result = await session.execute(
@@ -1541,6 +1577,8 @@ async def transition_order_status(
                 .values(status=to_status, updated_at=transition_ts)
             )
             if upd_result.rowcount != 1:
+                if skip_locked:
+                    return None
                 raise AppError(
                     status_code=409,
                     code="INVALID_STATE_TRANSITION",

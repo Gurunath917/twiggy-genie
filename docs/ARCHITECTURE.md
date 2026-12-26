@@ -1,6 +1,6 @@
 # Twiggy Genie — Architecture
 
-> **Status note:** Historical architecture snapshot preserved below. The Genie agent, `POST /api/chat` SSE, React + Vite web client (including `/orders/confirm/:confirmationId`), and evaluation harness are implemented. Public deployment and screenshots remain pending; see [README.md](../README.md) and [EVALUATOR_GUIDE.md](EVALUATOR_GUIDE.md).
+> **Status note:** Historical architecture snapshot preserved below. The Genie agent, `POST /api/chat` SSE, `POST /api/eval/token`, automatic database-backed order status simulator (`backend/app/services/order_simulator.py`), React + Vite web client (including `/orders/confirm/:confirmationId`), and evaluation harness are implemented. Public deployment and screenshots remain pending; see [README.md](../README.md) and [EVALUATOR_GUIDE.md](EVALUATOR_GUIDE.md).
 
 **Implemented (M1–M5).** The [Commerce API](EVALUATOR_GUIDE.md#implemented-api-endpoints) runs as one FastAPI application with 20 HTTP operations on 16 paths. The four public operations are health, database readiness, registration and login. The other 16 use bearer JWT dependencies. PostgreSQL persists catalog, account, cart, confirmation and order state. The same process also serves the authenticated MCP server ([MCP design](MCP_DESIGN.md)): Streamable HTTP at `/mcp` using the official `mcp==2.4.1` SDK, per-request bearer JWT validation, session ownership bound to the token subject, and exactly eight typed tools that reuse the Commerce services.
 

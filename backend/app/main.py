@@ -11,6 +11,7 @@ from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
 from app.db.session import dispose_engine
 from app.mcp.server import MCP_PATH, MCPTransport
+from app.services.order_simulator import OrderStatusSimulator
 
 
 def _cors(app: ASGIApp, *, origins: list[str]) -> ASGIApp:
@@ -54,7 +55,14 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     )
     try:
         async with application.state.mcp.run():
-            yield
+            simulator = OrderStatusSimulator()
+            application.state.order_simulator = simulator
+            simulator.start()
+            try:
+                yield
+            finally:
+                await simulator.stop()
+                application.state.order_simulator = None
     finally:
         await dispose_engine()
         logger.info("Shutdown complete for %s", settings.app_name)

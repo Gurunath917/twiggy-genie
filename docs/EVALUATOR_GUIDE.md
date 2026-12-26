@@ -109,6 +109,13 @@ Root config loads from `.env` via [backend/app/core/config.py](../backend/app/co
 | `CORS_ORIGINS` | Optional | `["http://localhost:5173"]` | Explicit HTTP/HTTPS origins (wildcard `*` rejected) |
 | `API_HOST` / `API_PORT` | Optional | `127.0.0.1` / `8001` | App settings (match Uvicorn `--host` / `--port`) |
 | `CONFIRMATION_TTL_SECONDS` | Optional | `300` | Preview confirmation lifetime in seconds |
+| `ORDER_SIMULATOR_ENABLED` | Optional | `true` | Enable automatic background order lifecycle simulator |
+| `ORDER_SIMULATOR_POLL_SECONDS` | Optional | `2` | Background worker tick interval (seconds) |
+| `ORDER_SIMULATOR_BATCH_SIZE` | Optional | `50` | Max non-terminal orders scanned per tick (`1..500`) |
+| `ORDER_SIMULATOR_ACCEPTED_SECONDS` | Optional | `10` | Cumulative offset from `placed_at` → `ACCEPTED` |
+| `ORDER_SIMULATOR_PREPARING_SECONDS` | Optional | `25` | Cumulative offset from `placed_at` → `PREPARING` |
+| `ORDER_SIMULATOR_OUT_FOR_DELIVERY_SECONDS` | Optional | `50` | Cumulative offset from `placed_at` → `OUT_FOR_DELIVERY` |
+| `ORDER_SIMULATOR_DELIVERED_SECONDS` | Optional | `90` | Cumulative offset from `placed_at` → `DELIVERED` |
 | `AUTH_RATE_LIMIT_REGISTER_PER_MIN` | Optional | `5` | Per-IP register limit per 60s |
 | `AUTH_RATE_LIMIT_LOGIN_PER_MIN` | Optional | `10` | Per-IP login limit per 60s |
 | `AUTH_RATE_LIMIT_EVAL_TOKEN_PER_MIN` | Optional | `120` | Per-IP evaluation token limit per 60s |
@@ -222,6 +229,11 @@ twiggy-genie/
 - **Dietary policy ([compatibility.py](../backend/app/services/compatibility.py)):** `veg` → veg only; `jain` → veg and `jain_friendly=true`; `egg` → veg or egg; `nonveg` → any. Any matching profile allergen excludes the dish, and `egg` allergy also blocks `veg_type=egg`. Menu filters are tighten-only. Budgets emit soft `BUDGET_WARNING` notices only.
 - **IST availability ([availability.py](../backend/app/services/availability.py)):** Persisted `is_open=true` and current `Asia/Kolkata` time within `[open, close)`. Overnight windows (e.g., `18:00-02:00`) are supported. Closed restaurants remain browsable but cannot take orders.
 - **Delivery ETA ([eta.py](../backend/app/services/eta.py), [order_service.py](../backend/app/services/order_service.py)):** Travel time uses haversine distance at `20.0 km/h`, rounded up with a `5`-minute minimum. Paired user coordinates produce `eta_source=user_coordinates` (`eta_is_estimated=false`); otherwise a deterministic city centroid is used (`city_centroid`, `true`). Total order ETA adds `max(dish.prep_minutes)` across ordered items (e.g., `R001` `27 min` travel + `D0001` `10 min` prep = **`37 min`**). Model-facing `get_menu` payloads include `prep_minutes`, and both `search_restaurants` and `get_menu` carry `eta_note` clarifying travel-only vs total ETA.
+- **Automatic Order Status Simulator ([order_simulator.py](../backend/app/services/order_simulator.py)):** Lightweight PostgreSQL-backed background task managed by FastAPI lifespan (no Redis/Celery, no per-order in-memory timers, zero schema migrations). Advances non-terminal orders sequentially through `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` at configurable cumulative offsets from `placed_at` (defaults: `10s / 25s / 50s / 90s`, polled every `2s`, bounded batch `50`).
+  - **Safety & concurrency:** Reuses `transition_order_status()` with `FOR UPDATE SKIP LOCKED`, short independent transactions per step, and atomic `CANCELLED`/`DELIVERED` terminal guards so cancellations never resurrect and concurrent ticks never emit duplicate events.
+  - **Restart recovery:** Because eligibility derives from persisted `orders.placed_at`, overdue orders resume automatically after downtime and step through every required intermediate `OrderEvent` chronologically (recording the actual execution timestamp, never fabricating past timestamps).
+  - **ETA vs simulator timing:** Simulated progression is intentionally accelerated for demonstration and is completely independent of the calculated delivery ETA (`travel_minutes + max dish prep_minutes`).
+  - **How evaluators observe progression:** Place an order via REST, MCP, or `/orders/confirm/:id`, then poll `GET /api/orders/{id}`, call MCP `track_order`, or stay on `/orders/{id}` in the web UI (which auto-refreshes every `15s` until terminal status).
 - **Consent & double confirmation:** Preview creates a single-use confirmation (`300s` default TTL) with a 64-character SHA-256 `order_fingerprint`. Placement requires authenticated REST consent: **1 step** for totals `≤ ₹2,000`, **2 separate steps** strictly above `₹2,000` (e.g., `₹2,001`). Cart edits, expiry, or live price drift invalidate pending approvals.
 
 ---
@@ -336,7 +348,7 @@ CLI flags verified in [eval/run_eval.py](../eval/run_eval.py): `--mode {mock,liv
 
 ## Automated Test Inventory
 
-Static AST count across [backend/tests](../backend/tests/) (**22 modules, 235 `unittest` methods**) plus **19 Vitest files (115 tests)** in [frontend/src/test](../frontend/src/test/):
+Static AST count across [backend/tests](../backend/tests/) (**23 modules, 242 `unittest` methods**) plus **19 Vitest files (115 tests)** in [frontend/src/test](../frontend/src/test/):
 
 | Backend Module | Methods | Scope |
 | --- | ---: | --- |
@@ -348,14 +360,14 @@ Static AST count across [backend/tests](../backend/tests/) (**22 modules, 235 `u
 | `test_restaurant_service.py` / `test_restaurants.py` | 9 / 8 | Discovery, IST hours, travel ETA, HTTP contracts |
 | `test_menu_service.py` / `test_menus.py` | 5 / 4 | Diet/allergen filtering, spice/price bounds, HTTP |
 | `test_cart_service.py` / `test_cart.py` | 10 / 10 | Locks, versioning, switching, concurrency, HTTP |
-| `test_order_service.py` / `test_order_tracking.py` / `test_orders.py` | 17 / 5 / 8 | Preview, consent, rollback, placement races, tracking, cancel |
+| `test_order_service.py` / `test_order_tracking.py` / `test_orders.py` / `test_order_simulator.py` | 17 / 5 / 8 / 7 | Preview, consent, rollback, placement races, tracking, cancel, auto simulator |
 | `test_mcp_foundation.py` / `test_mcp_tools.py` / `test_mcp_orders.py` | 11 / 15 / 11 | `/mcp` auth/ownership, 8 tools, thresholds, isolation |
 | `test_llm_client.py` | 18 | Provider client hardening, redirects, streaming, JSON |
 | `test_agent_orchestrator.py` | 28 | Loop bounds, projections, ETA semantics, consent, fallback |
 | `test_chat.py` | 8 | `POST /api/chat` SSE, persistence, redaction, concurrency |
 | `test_eval_harness.py` | 15 | Evaluators, mock/live safety, injection checks |
 | `test_eval_token.py` | 4 | `POST /api/eval/token` mappings, validation, isolation, rate limit, real `/mcp` interop |
-| **Total Backend** | **235** | **22 modules** |
+| **Total Backend** | **242** | **23 modules** |
 
 Detailed evaluation artifacts live in [eval/reports/](../eval/reports/):
 - [mock_eval_report.md](../eval/reports/mock_eval_report.md) — `35 PASS`, `0 FAIL`, `5 INCONCLUSIVE` (catalog gaps), `8/8` injection restaurants PASS, `> ₹2,000` consent PASS (`0` Groq calls).

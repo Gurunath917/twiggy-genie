@@ -2,7 +2,7 @@
 
 **Twiggy Genie** is an AI-powered, safety-first conversational food-ordering platform built for the **India AI Open — Round 2 (AI Engineer — Build)** challenge. It pairs a conversational **Genie AI concierge** with a transactional **FastAPI** commerce API, an authenticated **MCP server** (`/mcp`) exposing eight typed tools, a responsive **React + Vite** web application, and **PostgreSQL 16**.
 
-> **Status:** Complete local implementation (**22 REST operations · 18 `/api` paths · 8 MCP tools · 14 app tables · 235 backend test methods · 19 frontend test files**). Public cloud deployment, live browser screenshots, and a post-fix live Groq rerun are pending.
+> **Status:** Complete local implementation (**22 REST operations · 18 `/api` paths · 8 MCP tools · 14 app tables · 242 backend test methods · 19 frontend test files**). Public cloud deployment, live browser screenshots, and a post-fix live Groq rerun are pending.
 
 ---
 
@@ -18,7 +18,7 @@ Twiggy Genie solves this by separating **probabilistic LLM reasoning** from **de
 
 - **Personalized discovery & menus:** Browse restaurants across 6 Indian cities with IST availability, `veg_safe` defaults, cuisine/price filters, and tighten-only dish filters (`0–5` spice, Jain, extra allergens).
 - **Transactional basket:** Single active cart per user with row locking, versioned snapshots, duplicate-name disambiguation by `D####` ID, soft budget warnings, and explicit restaurant-switch confirmation.
-- **Explicit checkout & tracking:** Live repricing, SHA-256 order fingerprint, `300s` single-use preview, **single consent (≤ ₹2,000)** or **double consent (> ₹2,000)**, atomic placement, timeline tracking, and cancellation (`PLACED` / `ACCEPTED`).
+- **Explicit checkout & tracking:** Live repricing, SHA-256 order fingerprint, `300s` single-use preview, **single consent (≤ ₹2,000)** or **double consent (> ₹2,000)**, atomic placement, timeline tracking, cancellation (`PLACED` / `ACCEPTED`), and a **database-backed automatic order status simulator** (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`).
 - **Genie AI concierge (`/genie`):** Streaming `POST /api/chat` SSE workspace with live tool activity, authoritative cart/order sync, bounded Markdown tables, checkout handoff to `/orders/confirm/:confirmationId`, and honest failure recovery.
 - **Evaluation harness:** Offline 40-intent mock suite, 8-restaurant prompt-injection suite, high-value double-consent check, and opt-in budgeted live Groq mode.
 
@@ -222,7 +222,7 @@ $token = $resp.token   # Use port 8002 if your local server runs on 8002
 
 | Scope | Required | Optional |
 | --- | --- | --- |
-| **Backend (`.env`)** | `DATABASE_URL`, `JWT_SECRET` (≥32 chars, ≠ DB password); `GROQ_API_KEY` *(live chat only)* | `LLM_BASE_URL`, `LLM_MODEL` (`openai/gpt-oss-120b`), `LLM_TIMEOUT_SECONDS` (`45`), `LLM_MAX_COMPLETION_TOKENS` (`1024`), `JWT_TTL_SECONDS` (`3600`), `CORS_ORIGINS`, `API_PORT` (`8001`), `CONFIRMATION_TTL_SECONDS` (`300`), rate limits (`AUTH_RATE_LIMIT_EVAL_TOKEN_PER_MIN=120`) |
+| **Backend (`.env`)** | `DATABASE_URL`, `JWT_SECRET` (≥32 chars, ≠ DB password); `GROQ_API_KEY` *(live chat only)* | `LLM_BASE_URL`, `LLM_MODEL` (`openai/gpt-oss-120b`), `LLM_TIMEOUT_SECONDS` (`45`), `LLM_MAX_COMPLETION_TOKENS` (`1024`), `JWT_TTL_SECONDS` (`3600`), `CORS_ORIGINS`, `API_PORT` (`8001`), `CONFIRMATION_TTL_SECONDS` (`300`), `ORDER_SIMULATOR_*` (enabled by default; `10/25/50/90s`), rate limits (`AUTH_RATE_LIMIT_EVAL_TOKEN_PER_MIN=120`) |
 | **Frontend (`frontend/.env.local`)** | *(none for defaults)* | `VITE_API_BASE_URL` (blank in dev), `VITE_API_PROXY_TARGET` (`http://127.0.0.1:8001`; set `:8002` if needed) |
 
 Full variable matrix: [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md#environment-variable-matrix).
@@ -270,7 +270,7 @@ Full variable matrix: [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md#environm
 - **Mermaid parser check pending:** Diagrams were verified statically for balanced quotes and zero HTML tags; no local Mermaid CLI (`mmdc`) is installed.
 - **Dataset prerequisite:** `data/raw/twiggy_genie_v1/` is excluded from Git and must be supplied locally before seeding, catalog tests, or evaluations.
 - **Post-fix live Groq rerun pending:** The latest ETA projection (`prep_minutes` + `eta_note`) is verified by offline PostgreSQL/MCP tests, not yet re-tested on live Groq.
-- **Process-local state & catalog gaps:** Auth rate limits and MCP sessions are in-memory per process; `address_line` is write-only; forward order progression is internal; 5 intents lack matching dataset dishes.
+- **Process-local state & catalog gaps:** Auth rate limits and MCP sessions are in-memory per process; `address_line` is write-only; order progression is accelerated/simulated (`10/25/50/90s`, independent of calculated delivery ETA); 5 intents lack matching dataset dishes.
 
 ---
 

@@ -69,6 +69,7 @@ export function OrderDetailPage() {
   const seqRef = useRef(0);
   const pollInFlightRef = useRef(false);
   const cancelLockRef = useRef(false);
+  const activeControllerRef = useRef<AbortController | null>(null);
 
   const loadDetail = useCallback(
     async (opts?: { silent?: boolean }) => {
@@ -78,8 +79,10 @@ export function OrderDetailPage() {
         return false;
       }
       if (opts?.silent && pollInFlightRef.current) return true;
+      activeControllerRef.current?.abort();
       const seq = ++seqRef.current;
       const controller = new AbortController();
+      activeControllerRef.current = controller;
       pollInFlightRef.current = true;
       if (!opts?.silent) {
         setLoading(true);
@@ -119,7 +122,7 @@ export function OrderDetailPage() {
     [id, userId],
   );
 
-  // Initial load on user/order change.
+  // Initial load on user/order change; abort any in-flight request on unmount.
   useEffect(() => {
     setDetail(null);
     setCancelOpen(false);
@@ -127,6 +130,10 @@ export function OrderDetailPage() {
     setCancelError(null);
     setCancelUncertain(false);
     void loadDetail();
+    return () => {
+      activeControllerRef.current?.abort();
+      activeControllerRef.current = null;
+    };
   }, [loadDetail]);
 
   // Bounded polling ONLY for active non-terminal orders; stops on terminal/error/unmount/logout.
@@ -301,7 +308,7 @@ export function OrderDetailPage() {
             ))}
           </ol>
           <p className="tg-hint" style={{ margin: "6px 0 0" }}>
-            Line-item snapshots and delivery address details remain private to the saved order record.
+            Status progression is simulated for demonstration and advances independently of the estimated delivery time. Line-item snapshots and delivery address details remain private.
           </p>
         </section>
 
