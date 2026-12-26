@@ -959,6 +959,10 @@ class TestAgentOrchestratorUnit(unittest.IsolatedAsyncioTestCase):
             ("vegan meals under ₹300", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res(good_dishes)),
             # Discovery followed by requested cart mutation
             ("veg meals under ₹300 and add one to my cart", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res(good_dishes)),
+            # Ordering-phrased "get me a ..." keeps tool loop open for preview/consent
+            ("get me a light jain lunch", sample_profile(diet="jain", city="Mumbai", allergens=(), budget_max=None), make_search_res(city="Mumbai"), make_menu_res([dish(1, jain=True), dish(2, jain=True), dish(3, jain=True)], city="Mumbai")),
+            # Informational "get me ..." status stays disqualified by status
+            ("get me my order status", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res(good_dishes)),
             # Specific dish/restaurant ID lookup
             ("show veg dishes under ₹300 at R017", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res(good_dishes)),
         ]
@@ -977,9 +981,13 @@ class TestAgentOrchestratorUnit(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(llm.calls[2]["tool_choice"], f"Should NOT force synthesis for {msg!r}")
                 self.assertEqual(sum(1 for e in res.events if isinstance(e, TurnCompletedEvent)), 1)
 
-        # Positive cases: simple eligible discovery, plus Jain & spicy satisfied.
+        # Positive cases: simple eligible discovery, Jain & spicy satisfied, and informational "get me ...".
         eligible_cases = [
             ("Vegetarian meals under ₹300.", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res(good_dishes)),
+            ("get me some recommendations under ₹300", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res(good_dishes)),
+            ("get me the menu", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res(good_dishes)),
+            ("get me restaurant details", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res(good_dishes)),
+            ("get me the price of this dish", sample_profile(city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res(good_dishes)),
             ("spicy jain meals under ₹300", sample_profile(diet="jain", city="Pune", allergens=(), budget_max=None), make_search_res(), make_menu_res([dish(1, jain=True, spice=4), dish(2, jain=True, spice=5), dish(3, jain=True, spice=4)])),
         ]
         for msg, prof, s_res, m_res in eligible_cases:

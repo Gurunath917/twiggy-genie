@@ -72,6 +72,12 @@ _UNSUPPORTED_CONSTRAINT_RE = re.compile(
     re.IGNORECASE,
 )
 _CATALOG_ID_RE = re.compile(r"\b(?:R\d{3}|D\d{4})\b", re.IGNORECASE)
+_GET_ME_INFO_RE = re.compile(
+    r"\bget\s+me\s+(?:\w+\s+){0,3}"
+    r"(?:menu|details|info|information|recommendations?|suggestions?|options?|list|ideas?|status|prices?|hours|rating|eta)\b",
+    re.IGNORECASE,
+)
+_GET_ME_MEAL_RE = re.compile(r"\bget\s+me\s+(?:a|an|some|the|\d+)\b", re.IGNORECASE)
 _EXPLICIT_BUDGET_RE = re.compile(
     r"\b(?:under|below|less\s+than|within|max(?:imum)?|at\s+most|up\s+to)\s*"
     r"(?:₹|rs\.?|inr)?\s*(\d{1,6})\b",
@@ -544,6 +550,11 @@ def _extract_discovery_constraints(
 ) -> _DiscoveryConstraints | None:
     """Return conservative constraints if the turn is clearly simple read-only discovery."""
     if action_request:
+        return None
+    if _GET_ME_MEAL_RE.search(user_message) and not _GET_ME_INFO_RE.search(user_message):
+        # Ordering-phrased "get me a ..." requests may require cart/preview tools,
+        # while informational "get me the menu/details/recommendations/status/price"
+        # stay read-only and never trigger unsolicited mutations.
         return None
     if (
         _DISCOVERY_DISQUALIFY_RE.search(user_message)
