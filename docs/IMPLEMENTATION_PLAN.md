@@ -1,6 +1,8 @@
 # Twiggy Genie — Implementation Plan
 
-The [Commerce API](../README.md#implemented-api-endpoints) implements M1–M4 and the [MCP server](MCP_DESIGN.md) implements M5: 20 REST operations on 16 paths (4 public operations and 16 authenticated) plus exactly eight authenticated MCP tools over Streamable HTTP at `/mcp`. The [source inventory](../README.md#automated-test-inventory) contains 162 test methods in 17 modules. The dataset under `data/raw/twiggy_genie_v1` remains read-only.
+> **Status note:** Historical milestone snapshot preserved below. Current repository status: **21 REST operations across 17 `/api` paths**, **8 MCP tools**, **231 backend `unittest` methods (21 modules)**, **19 frontend Vitest files (115 tests)**. Deployment and screenshots remain pending; see [README.md](../README.md) and [EVALUATOR_GUIDE.md](EVALUATOR_GUIDE.md).
+
+The [Commerce API](EVALUATOR_GUIDE.md#implemented-api-endpoints) implements M1–M4 and the [MCP server](MCP_DESIGN.md) implements M5: 20 REST operations on 16 paths (4 public operations and 16 authenticated) plus exactly eight authenticated MCP tools over Streamable HTTP at `/mcp`. The [source inventory](EVALUATOR_GUIDE.md#automated-test-inventory) contains 162 test methods in 17 modules. The dataset under `data/raw/twiggy_genie_v1` remains read-only.
 
 | Milestone | Status | Scope |
 | --- | --- | --- |

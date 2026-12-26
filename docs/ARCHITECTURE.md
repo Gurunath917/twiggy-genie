@@ -1,6 +1,8 @@
 # Twiggy Genie — Architecture
 
-**Implemented (M1–M5).** The [Commerce API](../README.md#implemented-api-endpoints) runs as one FastAPI application with 20 HTTP operations on 16 paths. The four public operations are health, database readiness, registration and login. The other 16 use bearer JWT dependencies. PostgreSQL persists catalog, account, cart, confirmation and order state. The same process also serves the authenticated MCP server ([MCP design](MCP_DESIGN.md)): Streamable HTTP at `/mcp` using the official `mcp==2.4.1` SDK, per-request bearer JWT validation, session ownership bound to the token subject, and exactly eight typed tools that reuse the Commerce services.
+> **Status note:** Historical architecture snapshot preserved below. The Genie agent, `POST /api/chat` SSE, React + Vite web client (including `/orders/confirm/:confirmationId`), and evaluation harness are implemented. Public deployment and screenshots remain pending; see [README.md](../README.md) and [EVALUATOR_GUIDE.md](EVALUATOR_GUIDE.md).
+
+**Implemented (M1–M5).** The [Commerce API](EVALUATOR_GUIDE.md#implemented-api-endpoints) runs as one FastAPI application with 20 HTTP operations on 16 paths. The four public operations are health, database readiness, registration and login. The other 16 use bearer JWT dependencies. PostgreSQL persists catalog, account, cart, confirmation and order state. The same process also serves the authenticated MCP server ([MCP design](MCP_DESIGN.md)): Streamable HTTP at `/mcp` using the official `mcp==2.4.1` SDK, per-request bearer JWT validation, session ownership bound to the token subject, and exactly eight typed tools that reuse the Commerce services.
 
 **Planned (M6–M8).** The Genie agent and streaming chat, the React client and confirmation page, evaluation and public deployment remain pending. The design below preserves their requirements.
 
@@ -129,7 +131,7 @@ flowchart TD
 
 ### 4.3 Remote MCP flow (implemented in M5)
 
-An external MCP client opens a Streamable HTTP session to `/mcp`, sending a bearer JWT. Every HTTP request to `/mcp` validates the bearer JWT signature and `exp` and verifies `sub` matches the session-bound `user_id`; every tool call executes under that user context, so cross-user access is structurally impossible through MCP inputs. Because an MCP tool invocation or LLM-generated text can never prove human consent, `preview_order` returns `consent_url` (alongside `confirmation_id`, `order_fingerprint`, `total_amount`, `expires_at`, `requires_second_confirmation`) pointing to a planned authenticated confirmation page; today the human user approves the exact preview through the operational `POST /api/orders/confirmations/{confirmation_id}/consent` endpoint before `place_order` can succeed. See the [evaluator walkthrough](../README.md#mcp-evaluator-walkthrough).
+An external MCP client opens a Streamable HTTP session to `/mcp`, sending a bearer JWT. Every HTTP request to `/mcp` validates the bearer JWT signature and `exp` and verifies `sub` matches the session-bound `user_id`; every tool call executes under that user context, so cross-user access is structurally impossible through MCP inputs. Because an MCP tool invocation or LLM-generated text can never prove human consent, `preview_order` returns `consent_url` (alongside `confirmation_id`, `order_fingerprint`, `total_amount`, `expires_at`, `requires_second_confirmation`) pointing to a planned authenticated confirmation page; today the human user approves the exact preview through the operational `POST /api/orders/confirmations/{confirmation_id}/consent` endpoint before `place_order` can succeed. See the [evaluator walkthrough](EVALUATOR_GUIDE.md#mcp-evaluator-walkthrough).
 
 ### 4.4 Order placement and lifecycle
 

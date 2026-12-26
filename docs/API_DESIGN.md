@@ -1,8 +1,10 @@
 # Twiggy Genie — REST API Design
 
-**M1–M4 implemented.** The [router inventory](../README.md#implemented-api-endpoints) contains 20 operations on 16 paths under `/api`. Registration, login and the two health operations are public. All other implemented operations require `Authorization: Bearer <JWT>`. The streaming chat contract in §6 is planned for M6.
+> **Status note:** Historical early API design snapshot preserved below. The live FastAPI router implements **21 HTTP operations across 17 `/api` paths** (including `POST /api/chat` SSE) plus `/mcp`, the Genie agent, React frontend, and evaluation harness. See [EVALUATOR_GUIDE.md](EVALUATOR_GUIDE.md) and [README.md](../README.md).
 
-Send JSON request bodies with `Content-Type: application/json`. Body models reject extra fields. Use the actual returned IDs, token, total and fingerprint when following the [walkthrough](../README.md#swagger-evaluator-walkthrough). Examples use synthetic values and selected catalog entries. Errors have one envelope.
+**M1–M4 implemented.** The [router inventory](EVALUATOR_GUIDE.md#implemented-api-endpoints) contains 20 operations on 16 paths under `/api`. Registration, login and the two health operations are public. All other implemented operations require `Authorization: Bearer <JWT>`. The streaming chat contract in §6 is planned for M6.
+
+Send JSON request bodies with `Content-Type: application/json`. Body models reject extra fields. Use the actual returned IDs, token, total and fingerprint when following the [walkthrough](EVALUATOR_GUIDE.md#swagger-evaluator-walkthrough). Examples use synthetic values and selected catalog entries. Errors have one envelope.
 
 ```json
 { "error": { "code": "RESTAURANT_CLOSED", "message": "R013 is closed and cannot take orders.", "details": { "restaurant_id": "R013" } } }

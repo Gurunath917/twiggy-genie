@@ -1,5 +1,7 @@
 # Twiggy Genie — Database Design
 
+> **Status note:** Historical schema design preserved below. `chat_messages` is actively used by `POST /api/chat` (`backend/app/services/chat_service.py`). See [README.md](../README.md) and [EVALUATOR_GUIDE.md](EVALUATOR_GUIDE.md) for current status.
+
 PostgreSQL 16, SQLAlchemy 2.x async models, Alembic migrations. Catalog IDs are the dataset's original string IDs, preserved verbatim.
 
 The [initial Alembic revision](../backend/alembic/versions/d6557ed94fa3_initial_schema.py) defines **14 application tables**. PostgreSQL also contains the Alembic-managed `alembic_version` table (15 tables including migration metadata). The 14 include `chat_messages`, reserved for the planned M6 agent. Optional evaluation tables are outside this schema.
