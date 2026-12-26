@@ -81,7 +81,7 @@ export function DiscoveryFilters({
             type="search"
             maxLength={100}
             className="tg-input tg-search-input"
-            placeholder="Search kitchens by name..."
+            placeholder="Search restaurants by name..."
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
           />
@@ -160,7 +160,7 @@ export function DiscoveryFilters({
 
         {profileLocksVegSafe ? (
           <Badge tone="safe">
-            Profile filter: {DIET_LABEL[userDiet]} options only
+            {DIET_LABEL[userDiet]} only
           </Badge>
         ) : (
           <button
@@ -194,10 +194,10 @@ export function DiscoveryFilters({
       {isCrossCity && (
         <div className="tg-callout tg-callout-warn tg-cross-city-note" role="status">
           <span>
-            Browsing kitchens in <strong>{browseCity}</strong>. Your saved delivery city is{" "}
-            <strong>{savedCity}</strong>. Changing browse city does not update your profile or mean these kitchens deliver to {savedCity}.
+            Browsing restaurants in <strong>{browseCity}</strong>. Your saved delivery city is{" "}
+            <strong>{savedCity}</strong>. Changing browse city does not update your saved delivery city.
           </span>
-          <Link to="/preferences" className="tg-link" style={{ flexShrink: 0 }}>
+          <Link to="/preferences#delivery-location" className="tg-link" style={{ flexShrink: 0 }}>
             Edit saved city
           </Link>
         </div>

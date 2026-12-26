@@ -365,8 +365,9 @@ describe("M7.3A targeted commerce hardening", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Approve order \(₹500\)/i }));
     fireEvent.click(await screen.findByRole("button", { name: /Place order \(₹500\)/i }));
 
-    // Log out mid-flight -> ProtectedRoute redirects to Sign in.
-    fireEvent.click(screen.getAllByRole("button", { name: "Sign out" })[0]);
+    // Log out mid-flight via account menu -> ProtectedRoute redirects to Sign in.
+    fireEvent.click(screen.getByRole("button", { name: /account menu for/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" }));
     expect(await screen.findByRole("heading", { name: "Welcome back to your table." })).toBeInTheDocument();
 
     await act(async () => {

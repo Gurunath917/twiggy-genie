@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { MAX_CHAT_MESSAGE_CHARS } from "../api/chat";
 import { useAuth } from "../state/AuthContext";
@@ -20,7 +20,7 @@ import { GenieToolActivity } from "../components/genie/GenieToolActivity";
 import { GenieWelcome } from "../components/genie/GenieWelcome";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
-import { BasketIcon, RefreshIcon } from "../components/ui/Icons";
+import { BasketIcon, ClocheIcon, InfoIcon, RefreshIcon } from "../components/ui/Icons";
 
 function AssistantStatusBadge({ msg }: { msg: GenieAssistantMessage }) {
   if (msg.status === "streaming") return null;
@@ -70,6 +70,7 @@ export function GeniePage() {
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const threadEndRef = useRef<HTMLDivElement>(null);
   const transferredRef = useRef(false);
+  const [infoOpen, setInfoOpen] = useState(false);
 
   // Safely consume in-memory homepage craving ONCE (never via URL query params).
   // Strip any accidental legacy ?q= query parameter without placing it into state or submitting it.
@@ -136,12 +137,25 @@ export function GeniePage() {
       <div className="tg-genie-main-col">
         <div className="tg-genie-subhead">
           <div className="tg-genie-subhead-left">
+            <span className="tg-genie-avatar-sm" aria-hidden="true">
+              <ClocheIcon width="15" height="15" />
+            </span>
             <span className="tg-genie-subhead-title">Genie Concierge</span>
             <span className="tg-hint tg-genie-subhead-note">
-              Saved preferences enforced · Explicit checkout approval
+              Saved preferences · Explicit checkout approval
             </span>
           </div>
           <div className="tg-genie-subhead-actions">
+            <button
+              type="button"
+              className="tg-icon-btn tg-genie-info-btn"
+              aria-label="Conversation history information"
+              aria-expanded={infoOpen}
+              aria-controls="genie-session-info"
+              onClick={() => setInfoOpen((prev) => !prev)}
+            >
+              <InfoIcon />
+            </button>
             {messages.length > 0 && (
               <Button
                 variant="quiet"
@@ -163,6 +177,21 @@ export function GeniePage() {
           </div>
         </div>
 
+        {infoOpen && (
+          <div id="genie-session-info" className="tg-genie-session-banner" role="status">
+            <span>
+              Visible messages are kept in this browser tab only. Clearing the view does not reset saved conversation context.
+            </span>
+            <button
+              type="button"
+              className="tg-btn tg-btn-quiet tg-btn-sm"
+              onClick={() => setInfoOpen(false)}
+            >
+              Got it
+            </button>
+          </div>
+        )}
+
         <div className="tg-genie-thread" role="log" aria-live="off" aria-label="Genie conversation">
           <div className="tg-genie-thread-inner">
             {messages.length === 0 ? (
@@ -173,10 +202,6 @@ export function GeniePage() {
               />
             ) : (
               <>
-                <p className="tg-genie-history-note">
-                  Visible messages are kept in this browser tab only. Clearing the view does not reset saved conversation context.
-                </p>
-
                 {messages.map((msg) => {
                   if (msg.role === "user") {
                     return (
@@ -193,6 +218,9 @@ export function GeniePage() {
                       aria-label="Genie response"
                     >
                       <div className="tg-genie-assistant-head">
+                        <span className="tg-genie-avatar-sm" aria-hidden="true">
+                          <ClocheIcon width="14" height="14" />
+                        </span>
                         <span className="tg-genie-assistant-label">Genie</span>
                         <AssistantStatusBadge msg={msg} />
                       </div>

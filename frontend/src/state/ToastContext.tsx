@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -23,25 +24,74 @@ interface ToastContextValue {
 }
 
 const ToastContext = createContext<ToastContextValue | null>(null);
+const TOAST_DURATION_MS = 3200;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const nextId = useRef(1);
+  const timersRef = useRef<Map<number, number>>(new Map());
 
-  const dismiss = useCallback((id: number) => {
-    setToasts((prev) => prev.filter((item) => item.id !== id));
+  const clearTimer = useCallback((id: number) => {
+    const timer = timersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timersRef.current.delete(id);
+    }
   }, []);
+
+  const dismiss = useCallback(
+    (id: number) => {
+      clearTimer(id);
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    },
+    [clearTimer],
+  );
+
+  const scheduleDismiss = useCallback(
+    (id: number) => {
+      clearTimer(id);
+      const timer = window.setTimeout(() => {
+        timersRef.current.delete(id);
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+      }, TOAST_DURATION_MS);
+      timersRef.current.set(id, timer);
+    },
+    [clearTimer],
+  );
 
   const notify = useCallback(
     (message: string, tone: ToastTone = "default") => {
-      const id = nextId.current++;
-      setToasts((prev) => [...prev.slice(-2), { id, message, tone }]);
-      window.setTimeout(() => {
-        dismiss(id);
-      }, 3200);
+      const normalized = message.trim();
+      setToasts((prev) => {
+        // Deduplicate simultaneous identical toasts without suppressing distinct messages or errors.
+        const existing = prev.find((t) => t.message === normalized && t.tone === tone);
+        if (existing) {
+          scheduleDismiss(existing.id);
+          return prev;
+        }
+        const id = nextId.current++;
+        scheduleDismiss(id);
+        const kept = prev.slice(-2);
+        if (prev.length > 2) {
+          for (const dropped of prev.slice(0, prev.length - 2)) {
+            clearTimer(dropped.id);
+          }
+        }
+        return [...kept, { id, message: normalized, tone }];
+      });
     },
-    [dismiss],
+    [clearTimer, scheduleDismiss],
   );
+
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
 
   const value = useMemo(
     () => ({ toasts, notify, dismiss }),

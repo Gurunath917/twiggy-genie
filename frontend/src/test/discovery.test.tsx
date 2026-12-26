@@ -170,7 +170,7 @@ describe("Restaurant discovery flows, safety, and session isolation", () => {
   it("does not call restaurant APIs when signed out and protects /restaurants route", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     renderAt("/");
-    expect(screen.getByRole("heading", { name: "Matched to your preferences" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Restaurants for you" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Create account" })).toBeInTheDocument();
     expect(fetchSpy).not.toHaveBeenCalled();
 
@@ -202,17 +202,18 @@ describe("Restaurant discovery flows, safety, and session isolation", () => {
     });
 
     renderAt("/");
-    expect(await screen.findByRole("link", { name: "Chaat Hub 1" })).toHaveAttribute(
+    await screen.findByText("Chaat Hub 1");
+    expect(screen.getByRole("link", { name: "Chaat Hub 1" })).toHaveAttribute(
       "href",
       "/restaurants/R001",
     );
     expect(screen.getByText(/~27 min travel \(est\.\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/profile filter: vegetarian options only/i)).toBeInTheDocument();
+    expect(screen.getByText(/^vegetarian only$/i)).toBeInTheDocument();
 
     const chineseBtn = screen.getByRole("button", { name: /Chinese/i });
     fireEvent.click(chineseBtn);
     expect(chineseBtn).toHaveAttribute("aria-pressed", "true");
-    expect(await screen.findByText(/no kitchens match these filters/i)).toBeInTheDocument();
+    expect(await screen.findByText(/no restaurants match these filters/i)).toBeInTheDocument();
 
     // Verify no mutations occurred (GET only).
     const methods = fetchSpy.mock.calls.map(([, init]) => init?.method ?? "GET");
@@ -278,15 +279,15 @@ describe("Restaurant discovery flows, safety, and session isolation", () => {
     expect(await screen.findByRole("link", { name: "Chaat Hub 1" })).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText(/browse city/i), { target: { value: "Mumbai" } });
-    expect(await screen.findByText(/browsing kitchens in/i)).toHaveTextContent(
-      /does not update your profile/i,
+    expect(await screen.findByText(/browsing restaurants in/i)).toHaveTextContent(
+      /does not update your saved delivery city/i,
     );
     expect(await screen.findByRole("link", { name: "Spice Courtyard" })).toBeInTheDocument();
     expect(screen.getByText(/Closed/)).toBeInTheDocument();
     expect(screen.getByText(/19 min travel/)).toBeInTheDocument();
 
-    // Malicious HTML in description must render strictly as escaped plain text.
-    expect(screen.getByText(/<script>alert\(1\)<\/script>/i)).toBeInTheDocument();
+    // Untrusted raw restaurant description must NOT be rendered in customer-facing cards.
+    expect(screen.queryByText(/<script>alert\(1\)<\/script>/i)).not.toBeInTheDocument();
     expect(container.querySelector("script")).toBeNull();
     expect(container.querySelector('img[src="x"]')).toBeNull();
 
@@ -420,8 +421,8 @@ describe("Restaurant discovery flows, safety, and session isolation", () => {
     renderAt("/");
     expect(await screen.findByRole("link", { name: "Chaat Hub 1" })).toBeInTheDocument();
 
-    const signOutButtons = screen.getAllByRole("button", { name: "Sign out" });
-    fireEvent.click(signOutButtons[0]);
+    fireEvent.click(screen.getByRole("button", { name: /account menu for/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" }));
 
     expect(await screen.findByRole("link", { name: "Create account" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Chaat Hub 1" })).not.toBeInTheDocument();

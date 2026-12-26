@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import type {
   AllergenCode,
   DatasetCity,
@@ -11,16 +11,59 @@ import {
   PG_INT32_MAX,
   SUPPORTED_ALLERGENS,
   SUPPORTED_CITIES,
-  SUPPORTED_DIETS,
 } from "../../utils/constants";
 import { Button } from "../ui/Button";
 import { CheckboxPill, InputField, SelectField } from "../ui/Fields";
-import { ChevronDownIcon } from "../ui/Icons";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  EggIcon,
+  LeafIcon,
+  SproutIcon,
+  UtensilsIcon,
+} from "../ui/Icons";
 
 export interface PreferencesFormProps {
   profile: ProfileOut;
   onSave: (payload: ProfileUpdateRequest) => Promise<void>;
 }
+
+const PREF_DIET_CHOICES: readonly {
+  value: DietType;
+  label: string;
+  description: string;
+  badgeClass: string;
+  icon: ReactNode;
+}[] = [
+  {
+    value: "veg",
+    label: "Vegetarian",
+    description: "Vegetarian dishes only.",
+    badgeClass: "is-veg",
+    icon: <LeafIcon />,
+  },
+  {
+    value: "jain",
+    label: "Jain",
+    description: "Strictly vegetarian & Jain-friendly.",
+    badgeClass: "is-jain",
+    icon: <SproutIcon />,
+  },
+  {
+    value: "egg",
+    label: "Egg",
+    description: "Vegetarian and egg dishes.",
+    badgeClass: "is-egg",
+    icon: <EggIcon />,
+  },
+  {
+    value: "nonveg",
+    label: "Non-vegetarian",
+    description: "All dish categories permitted.",
+    badgeClass: "is-nonveg",
+    icon: <UtensilsIcon />,
+  },
+];
 
 export function PreferencesForm({ profile, onSave }: PreferencesFormProps) {
   const [diet, setDiet] = useState<DietType>(profile.diet);
@@ -135,146 +178,183 @@ export function PreferencesForm({ profile, onSave }: PreferencesFormProps) {
         </div>
       )}
 
-      <div className="tg-form-grid">
-        <SelectField
-          id="pref-diet"
-          label="Dietary preference"
-          hint="Strictly enforced on dishes you add to your basket."
-          value={diet}
-          onChange={(e) => setDiet(e.target.value as DietType)}
-        >
-          {SUPPORTED_DIETS.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label} — {option.description}
-            </option>
-          ))}
-        </SelectField>
+      <section id="delivery-location" className="tg-pref-section" aria-labelledby="pref-location-heading">
+        <h2 id="pref-location-heading" className="tg-pref-section-title">Delivery location</h2>
+        <div className="tg-form-grid">
+          <SelectField
+            id="pref-city"
+            label="Delivery city"
+            hint="Default city for discovering open restaurants."
+            value={city}
+            onChange={(e) => setCity(e.target.value as DatasetCity)}
+          >
+            {SUPPORTED_CITIES.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </SelectField>
 
-        <SelectField
-          id="pref-city"
-          label="City"
-          hint="Default city for discovering open kitchens."
-          value={city}
-          onChange={(e) => setCity(e.target.value as DatasetCity)}
-        >
-          {SUPPORTED_CITIES.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </SelectField>
-
-        <InputField
-          id="pref-budget"
-          label="Preferred budget (₹)"
-          hint="Flexible preference only — alerts you if exceeded, never blocks ordering."
-          type="text"
-          inputMode="numeric"
-          placeholder="Optional whole rupees (e.g. 300)"
-          value={budgetText}
-          error={fieldErrors.budget}
-          onChange={(e) => setBudgetText(e.target.value)}
-        />
-
-        <div className="tg-field">
-          <InputField
-            id="pref-address"
-            label="Delivery address"
-            hint="Not displayed after saving. Enter a new address to update it."
-            type="text"
-            maxLength={255}
-            disabled={clearAddress}
-            placeholder="Street, area, landmark (optional)"
-            value={addressLine}
-            error={fieldErrors.address}
-            onChange={(e) => setAddressLine(e.target.value)}
-          />
-          <CheckboxPill
-            id="pref-clear-address"
-            label="Remove saved address"
-            checked={clearAddress}
-            onChange={(e) => {
-              setClearAddress(e.target.checked);
-              if (e.target.checked) setAddressLine("");
-            }}
-          />
-        </div>
-      </div>
-
-      <fieldset style={{ border: 0, padding: 0, margin: "4px 0 20px" }}>
-        <legend className="tg-label">Allergens to avoid</legend>
-        <p className="tg-hint" style={{ margin: "2px 0 8px" }}>
-          Hard safety filter. Selecting Egg also blocks all egg-category dishes.
-        </p>
-        <div className="tg-check-grid">
-          {SUPPORTED_ALLERGENS.map((item) => (
+          <div className="tg-field" style={{ marginBottom: 0 }}>
+            <InputField
+              id="pref-address"
+              label="Delivery address"
+              hint="Enter an address to save or update it. For privacy, saved addresses are not displayed here."
+              type="text"
+              maxLength={255}
+              disabled={clearAddress}
+              placeholder="Street, area, landmark (optional)"
+              value={addressLine}
+              error={fieldErrors.address}
+              onChange={(e) => setAddressLine(e.target.value)}
+            />
             <CheckboxPill
-              key={item.value}
-              id={`pref-allergen-${item.value}`}
-              label={item.label}
-              checked={allergens.includes(item.value)}
-              onChange={() => toggleAllergen(item.value)}
-            />
-          ))}
-        </div>
-      </fieldset>
-
-      <div className="tg-advanced-section">
-        <button
-          type="button"
-          className="tg-advanced-toggle"
-          aria-expanded={advancedOpen}
-          aria-controls="pref-advanced-location"
-          onClick={() => setAdvancedOpen((prev) => !prev)}
-        >
-          <span>
-            <strong>Advanced location settings</strong>
-            <span className="tg-hint" style={{ display: "block", fontWeight: 400 }}>
-              {profile.lat !== null && profile.lng !== null
-                ? "Saved coordinates active — expand to view or edit."
-                : "Optional map coordinates for delivery-time estimates."}
-            </span>
-          </span>
-          <ChevronDownIcon className={advancedOpen ? "tg-chevron is-open" : "tg-chevron"} />
-        </button>
-
-        <div id="pref-advanced-location" hidden={!advancedOpen} className="tg-advanced-body">
-          <p className="tg-hint" style={{ margin: "0 0 12px" }}>
-            Provide both values for precise delivery-time estimates; otherwise your city center is used.
-          </p>
-          {fieldErrors.coords && (
-            <div className="tg-field-error" role="alert" style={{ marginBottom: "10px" }}>
-              {fieldErrors.coords}
-            </div>
-          )}
-          <div className="tg-form-grid">
-            <InputField
-              id="pref-lat"
-              label="Latitude"
-              type="text"
-              inputMode="decimal"
-              placeholder="e.g. 12.9716"
-              value={latText}
-              error={fieldErrors.lat}
-              onChange={(e) => setLatText(e.target.value)}
-            />
-            <InputField
-              id="pref-lng"
-              label="Longitude"
-              type="text"
-              inputMode="decimal"
-              placeholder="e.g. 77.5946"
-              value={lngText}
-              error={fieldErrors.lng}
-              onChange={(e) => setLngText(e.target.value)}
+              id="pref-clear-address"
+              label="Remove saved address"
+              checked={clearAddress}
+              onChange={(e) => {
+                setClearAddress(e.target.checked);
+                if (e.target.checked) setAddressLine("");
+              }}
             />
           </div>
         </div>
-      </div>
 
-      <Button type="submit" variant="primary" loading={saving}>
-        Save preferences
-      </Button>
+        <div className="tg-advanced-section" style={{ marginBottom: 0 }}>
+          <button
+            type="button"
+            className="tg-advanced-toggle"
+            aria-expanded={advancedOpen}
+            aria-controls="pref-advanced-location"
+            onClick={() => setAdvancedOpen((prev) => !prev)}
+          >
+            <span>
+              <strong>Precise location (optional)</strong>
+              <span className="tg-hint" style={{ display: "block", fontWeight: 400 }}>
+                {profile.lat !== null && profile.lng !== null
+                  ? "Saved coordinates active — expand to view or edit."
+                  : "Estimated from your city centre unless you add coordinates."}
+              </span>
+            </span>
+            <ChevronDownIcon className={advancedOpen ? "tg-chevron is-open" : "tg-chevron"} />
+          </button>
+
+          <div id="pref-advanced-location" hidden={!advancedOpen} className="tg-advanced-body">
+            <p className="tg-hint" style={{ margin: "0 0 12px" }}>
+              Provide both values for precise delivery-time estimates; otherwise your city centre is used.
+            </p>
+            {fieldErrors.coords && (
+              <div className="tg-field-error" role="alert" style={{ marginBottom: "10px" }}>
+                {fieldErrors.coords}
+              </div>
+            )}
+            <div className="tg-form-grid">
+              <InputField
+                id="pref-lat"
+                label="Latitude"
+                type="text"
+                inputMode="decimal"
+                placeholder="e.g. 12.9716"
+                value={latText}
+                error={fieldErrors.lat}
+                onChange={(e) => setLatText(e.target.value)}
+              />
+              <InputField
+                id="pref-lng"
+                label="Longitude"
+                type="text"
+                inputMode="decimal"
+                placeholder="e.g. 77.5946"
+                value={lngText}
+                error={fieldErrors.lng}
+                onChange={(e) => setLngText(e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="tg-pref-section" aria-labelledby="pref-food-heading">
+        <h2 id="pref-food-heading" className="tg-pref-section-title">Food preferences</h2>
+        <fieldset className="tg-diet-fieldset" style={{ marginBottom: 0 }}>
+          <legend className="visually-hidden">Food preference</legend>
+          <div className="tg-diet-grid">
+            {PREF_DIET_CHOICES.map((option) => (
+              <label key={option.value} className="tg-diet-card">
+                <input
+                  type="radio"
+                  name="pref-diet"
+                  value={option.value}
+                  checked={diet === option.value}
+                  onChange={() => setDiet(option.value)}
+                />
+                <span className="tg-diet-card-top">
+                  <span className={`tg-diet-icon-badge ${option.badgeClass}`} aria-hidden="true">
+                    {option.icon}
+                  </span>
+                  <span className="tg-diet-card-check" aria-hidden="true">
+                    <CheckIcon width="12" height="12" />
+                  </span>
+                </span>
+                <span className="tg-diet-card-body">
+                  <span className="tg-diet-card-title">{option.label}</span>
+                  <span className="tg-diet-card-desc">{option.description}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      </section>
+
+      <section className="tg-pref-section" aria-labelledby="pref-allergens-heading">
+        <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
+          <legend id="pref-allergens-heading" className="tg-pref-section-title">
+            Allergies to avoid
+          </legend>
+          <p className="tg-hint" style={{ margin: "2px 0 10px" }}>
+            Dishes with these allergens are excluded automatically. Selecting Egg also blocks all egg-category dishes. Listed information cannot guarantee zero cross-contamination.
+          </p>
+          <div className="tg-allergen-chip-grid">
+            {SUPPORTED_ALLERGENS.map((item) => (
+              <label key={item.value} className="tg-allergen-chip">
+                <input
+                  id={`pref-allergen-${item.value}`}
+                  type="checkbox"
+                  checked={allergens.includes(item.value)}
+                  onChange={() => toggleAllergen(item.value)}
+                />
+                {allergens.includes(item.value) && (
+                  <CheckIcon width="13" height="13" aria-hidden="true" />
+                )}
+                <span>{item.label}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      </section>
+
+      <section className="tg-pref-section" aria-labelledby="pref-budget-heading">
+        <h2 id="pref-budget-heading" className="tg-pref-section-title">Preferred budget</h2>
+        <div style={{ maxWidth: "360px" }}>
+          <InputField
+            id="pref-budget"
+            label="Preferred budget (₹)"
+            hint="Flexible preference — warns you when exceeded without blocking orders."
+            type="text"
+            inputMode="numeric"
+            placeholder="Optional whole rupees (e.g. 300)"
+            value={budgetText}
+            error={fieldErrors.budget}
+            onChange={(e) => setBudgetText(e.target.value)}
+          />
+        </div>
+      </section>
+
+      <div className="tg-pref-save-row">
+        <Button type="submit" variant="primary" loading={saving}>
+          Save changes
+        </Button>
+      </div>
     </form>
   );
 }

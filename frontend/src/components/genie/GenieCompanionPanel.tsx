@@ -5,6 +5,7 @@ import { ALLERGEN_LABEL, DIET_LABEL } from "../../utils/constants";
 import { formatRupees } from "../../utils/format";
 import { DietMark } from "../menu/DietaryIndicators";
 import { Badge } from "../ui/Badge";
+import { BasketIcon, PinIcon, ReceiptIcon, SlidersIcon, StoreIcon } from "../ui/Icons";
 
 export interface GenieCompanionPanelProps {
   profile: ProfileOut;
@@ -119,7 +120,12 @@ export function GenieCompanionPanel({
             </div>
             <div>
               <dt>City</dt>
-              <dd>{profile.city}</dd>
+              <dd>
+                <span className="tg-companion-city">
+                  <PinIcon width="13" height="13" />
+                  <span>{profile.city}</span>
+                </span>
+              </dd>
             </div>
             <div>
               <dt>Preferred budget</dt>
@@ -137,7 +143,8 @@ export function GenieCompanionPanel({
             </div>
           </dl>
           <p className="tg-hint" style={{ margin: "10px 0 0" }}>
-            Your basket is empty. Add dishes from a kitchen menu or ask Genie to help find compatible options.
+            <BasketIcon width="13" height="13" style={{ verticalAlign: "-2px", marginRight: "5px" }} />
+            Your basket is empty.
           </p>
         </div>
       )}
@@ -146,18 +153,18 @@ export function GenieCompanionPanel({
         <h2>Quick actions</h2>
         <div className="tg-companion-actions">
           <Link to="/restaurants" className="tg-btn tg-btn-sm tg-btn-full">
-            Browse kitchens
+            <StoreIcon width="15" height="15" />
+            <span>Explore restaurants</span>
           </Link>
           <Link to="/orders" className="tg-btn tg-btn-sm tg-btn-full">
-            Order history
+            <ReceiptIcon width="15" height="15" />
+            <span>Order history</span>
           </Link>
           <Link to="/preferences" className="tg-btn tg-btn-quiet tg-btn-sm tg-btn-full">
-            Dining preferences
+            <SlidersIcon width="15" height="15" />
+            <span>Dining preferences</span>
           </Link>
         </div>
-        <p className="tg-hint" style={{ margin: "10px 0 0" }}>
-          This browser tab holds your visible conversation only. Reloading clears the screen without removing saved conversation context.
-        </p>
       </div>
     </aside>
   );

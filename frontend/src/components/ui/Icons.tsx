@@ -216,3 +216,55 @@ export function RefreshIcon(props: IconProps) {
     </svg>
   );
 }
+
+export function StoreIcon(props: IconProps) {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <path d="M4 9.5 5.5 4h13L20 9.5" />
+      <path d="M3 9.5h18v1a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0v-1Z" />
+      <path d="M5 13.5V20h14v-6.5" />
+    </svg>
+  );
+}
+
+export function LogOutIcon(props: IconProps) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+      <polyline points="16 17 21 12 16 7" />
+      <line x1="21" y1="12" x2="9" y2="12" />
+    </svg>
+  );
+}
+
+export function InfoIcon(props: IconProps) {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <circle cx="12" cy="12" r="9" />
+      <line x1="12" y1="16" x2="12" y2="12" />
+      <line x1="12" y1="8" x2="12.01" y2="8" />
+    </svg>
+  );
+}
+
+export function EmptyBasketMark(props: IconProps) {
+  return (
+    <svg width="56" height="56" viewBox="0 0 64 64" fill="none" aria-hidden="true" {...props}>
+      <rect width="64" height="64" rx="20" fill="var(--color-accent-tint)" />
+      <path d="M21 20 17 27v21a4 4 0 0 0 4 4h22a4 4 0 0 0 4-4V27l-4-7H21Z" stroke="var(--color-accent)" strokeWidth="2.4" strokeLinejoin="round" />
+      <path d="M17 27h30" stroke="var(--color-accent)" strokeWidth="2.4" strokeLinecap="round" />
+      <path d="M40 33a8 8 0 0 1-16 0" stroke="var(--color-accent)" strokeWidth="2.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function EmptyOrdersMark(props: IconProps) {
+  return (
+    <svg width="56" height="56" viewBox="0 0 64 64" fill="none" aria-hidden="true" {...props}>
+      <rect width="64" height="64" rx="20" fill="var(--color-accent-tint)" />
+      <path d="M24 19h-4a3 3 0 0 0-3 3v24a3 3 0 0 0 3 3h24a3 3 0 0 0 3-3V22a3 3 0 0 0-3-3h-4" stroke="var(--color-accent)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+      <rect x="24" y="15" width="16" height="8" rx="2.5" stroke="var(--color-accent)" strokeWidth="2.4" />
+      <path d="M25 34h14M25 41h9" stroke="var(--color-accent)" strokeWidth="2.4" strokeLinecap="round" />
+    </svg>
+  );
+}

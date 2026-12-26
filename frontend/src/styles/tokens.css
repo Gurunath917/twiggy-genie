@@ -1,36 +1,46 @@
-/* Twiggy Genie — Concept D v2 Design System Tokens */
+/* Twiggy Genie — Concept D v3 Design System Tokens */
 :root {
-  /* Color palette */
-  --color-canvas: #faf8f5;
+  /* Core brand & semantic surfaces (WCAG 2.2 AA tuned) */
+  --color-brand: #d9470a;
+  /* Button/text accent darkened slightly from #d9470a (4.32:1) to #c23e08 (5.27:1 on white) */
+  --color-accent: #c23e08;
+  --color-accent-hover: #b93808;
+  --color-accent-tint: #fff0e6;
+
+  --color-canvas: #fffcf8;
   --color-surface: #ffffff;
-  --color-surface-linen: #f4efe8;
-  --color-surface-sand: #f3eee7;
-  --color-surface-hover: #ece5db;
-  --color-border: #e5dcd0;
-  --color-border-strong: #c9bcb0;
-  --color-border-control: #8f8072;
-  --color-border-control-hover: #6e6054;
-  --color-ink: #1a1714;
-  --color-ink-soft: #3d352f;
-  --color-muted: #595149;
+  --color-surface-linen: #faf4ec;
+  --color-surface-sand: #f6efe6;
+  --color-surface-hover: #efe6da;
 
-  --color-accent: #c2410c;
-  --color-accent-hover: #9a3412;
-  --color-accent-tint: #fdf0e8;
+  --color-border: #e8dfd4;
+  --color-border-strong: #cfc2b4;
+  --color-border-control: #87786e;
+  --color-border-control-hover: #62564f;
 
-  --color-safe: #166534;
+  --color-ink: #211a16;
+  --color-ink-soft: #3b312b;
+  --color-muted: #62564f;
+
+  --color-safe: #167447;
   --color-safe-tint: #e8f5ed;
-  --color-safe-border: #b2d9c1;
+  --color-safe-border: #b2dbc5;
 
-  --color-warn: #784008;
-  --color-warn-tint: #fef5de;
-  --color-warn-border: #e6c570;
+  --color-warn: #7c4106;
+  --color-warn-tint: #fef5df;
+  --color-warn-border: #e5c36c;
 
   --color-err: #991b1b;
   --color-err-tint: #fdecec;
   --color-err-border: #e4aaaa;
 
   --color-egg: #92400e;
+
+  --color-footer-bg: #241c18;
+  --color-footer-surface: #302621;
+  --color-footer-border: #3d312b;
+  --color-footer-text: #faf5ee;
+  --color-footer-muted: #c9bfb6;
 
   /* Typography */
   --font-display: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
@@ -43,7 +53,7 @@
   --text-lg: 1.0625rem;
   --text-xl: 1.25rem;
   --text-2xl: clamp(1.5rem, 2.5vw, 1.9rem);
-  --text-hero: clamp(2.1rem, 3.8vw, 3.2rem);
+  --text-hero: clamp(2rem, 3.6vw, 3.15rem);
 
   /* Spacing scale (4px rhythm) */
   --space-1: 4px;
@@ -61,13 +71,13 @@
   --radius-xs: 6px;
   --radius-sm: 10px;
   --radius-md: 14px;
-  --radius-lg: 20px;
+  --radius-lg: 18px;
   --radius-pill: 999px;
 
-  /* Elevation */
-  --shadow-sm: 0 3px 14px rgba(26, 23, 20, 0.06);
-  --shadow-md: 0 12px 32px rgba(26, 23, 20, 0.1);
-  --shadow-dialog: 0 24px 64px rgba(26, 23, 20, 0.24);
+  /* Restrained warm elevation */
+  --shadow-sm: 0 2px 12px rgba(33, 26, 22, 0.05);
+  --shadow-md: 0 10px 28px rgba(33, 26, 22, 0.09);
+  --shadow-dialog: 0 24px 64px rgba(33, 26, 22, 0.24);
 
   /* Motion */
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
@@ -81,7 +91,7 @@
 
   /* Layout */
   --header-h: 64px;
-  --mob-nav-h: 62px;
+  --mob-nav-h: 66px;
   --container-max: 1260px;
 
   /* Focus ring */

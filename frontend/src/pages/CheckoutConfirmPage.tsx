@@ -10,7 +10,7 @@ import { formatRupees } from "../utils/format";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { EmptyState } from "../components/ui/Feedback";
-import { ArrowLeftIcon, ClockIcon } from "../components/ui/Icons";
+import { ArrowLeftIcon, ClockIcon, PinIcon } from "../components/ui/Icons";
 import { Container, PageHeading } from "../components/ui/Layout";
 
 function formatRemaining(ms: number): string {
@@ -237,12 +237,12 @@ export function CheckoutConfirmPage() {
         <span>Back to basket</span>
       </Link>
 
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px", flexWrap: "wrap" }}>
+      <div className="tg-checkout-head">
         <PageHeading
           title="Review & approve your order"
-          description={`Confirm the exact details below before placing your order with ${preview.restaurant.name}.`}
+          description={`Confirm the details below for ${preview.restaurant.name}.`}
         />
-        <span className={`tg-expiry-pill num ${isExpired ? "is-expired" : ""}`}>
+        <span className={`tg-expiry-pill num ${isExpired ? "is-expired" : ""}`} role="timer" aria-live="off">
           <ClockIcon />
           <span>{isExpired ? "Review expired" : `Expires in ${formatRemaining(remainingMs)}`}</span>
         </span>
@@ -339,9 +339,17 @@ export function CheckoutConfirmPage() {
               <span>Total to approve</span>
               <span className="num">{formatRupees(preview.total_amount)}</span>
             </div>
+            <div className="tg-checkout-delivery">
+              <PinIcon width="15" height="15" />
+              <span>
+                Delivery city: <strong>{user?.profile.city ?? "—"}</strong> ·{" "}
+                {preview.eta_source === "user_coordinates"
+                  ? "Using your saved location"
+                  : "Estimated from your city centre"}
+              </span>
+            </div>
             <p className="tg-hint" style={{ margin: "6px 0 0" }}>
-              City: {user?.profile.city ?? "—"} · Delivery estimate source:{" "}
-              {preview.eta_source === "user_coordinates" ? "saved coordinates" : "city center estimate"}.
+              If you have saved a street address, it is kept private and not displayed here.
             </p>
           </div>
 

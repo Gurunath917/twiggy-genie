@@ -25,7 +25,7 @@ describe("Application shell, navigation, and safe routing", () => {
     expect(screen.getByRole("navigation", { name: "Primary" })).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Mobile navigation" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /good food, tailored to your table/i })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Matched to your preferences" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Restaurants for you" })).toBeInTheDocument();
     expect(screen.queryByText(/safe quick picks/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/illustrative prototype/i)).not.toBeInTheDocument();
     expect(screen.getAllByRole("img").length).toBeGreaterThanOrEqual(9);
@@ -37,10 +37,10 @@ describe("Application shell, navigation, and safe routing", () => {
     expect(document.body.textContent).not.toMatch(/M7\.\d/);
   });
 
-  it("exposes accessible preferences/account control on header", () => {
+  it("exposes accessible city/location control on header", () => {
     renderPath("/");
     expect(
-      screen.getByRole("link", { name: /account and dining preferences/i }),
+      screen.getByRole("link", { name: /select delivery city/i }),
     ).toBeInTheDocument();
   });
 

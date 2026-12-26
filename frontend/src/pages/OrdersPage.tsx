@@ -11,6 +11,7 @@ import { formatRupees } from "../utils/format";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { EmptyState, ErrorState, Skeleton } from "../components/ui/Feedback";
+import { EmptyOrdersMark } from "../components/ui/Icons";
 import { Container, PageHeading } from "../components/ui/Layout";
 
 function formatTimestamp(iso: string): string {
@@ -95,11 +96,12 @@ export function OrdersPage() {
 
       {!loading && !error && orders.length === 0 && (
         <EmptyState
+          icon={<EmptyOrdersMark />}
           title="No orders yet"
-          message="Once you review and place an order, it will appear here with its live status timeline."
+          message="Once you review and place an order, it will appear here with its status timeline."
           action={
             <Link to="/restaurants" className="tg-btn tg-btn-primary">
-              Browse kitchens
+              Explore restaurants
             </Link>
           }
         />

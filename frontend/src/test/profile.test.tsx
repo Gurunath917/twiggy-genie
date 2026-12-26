@@ -71,21 +71,21 @@ describe("Dining preferences integration", () => {
     expect(screen.queryByText(/soft cap/i)).not.toBeInTheDocument();
     expect(screen.getAllByText(/preferred budget/i).length).toBeGreaterThan(0);
 
-    // Expand advanced location settings and reject single latitude without longitude
-    const advBtn = screen.getByRole("button", { name: /advanced location settings/i });
+    // Expand precise location (optional) and reject single latitude without longitude
+    const advBtn = screen.getByRole("button", { name: /precise location \(optional\)/i });
     expect(advBtn).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(advBtn);
     expect(advBtn).toHaveAttribute("aria-expanded", "true");
     fireEvent.change(screen.getByLabelText("Latitude"), { target: { value: "12.97" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
     expect(await screen.findByText(/both latitude and longitude/i)).toBeInTheDocument();
 
     // Clear lat and submit valid update
     fireEvent.change(screen.getByLabelText("Latitude"), { target: { value: "" } });
-    fireEvent.change(screen.getByLabelText("City"), { target: { value: "Pune" } });
+    fireEvent.change(screen.getByLabelText("Delivery city"), { target: { value: "Pune" } });
     fireEvent.change(screen.getByLabelText("Preferred budget (₹)"), { target: { value: "450" } });
     fireEvent.click(screen.getByLabelText("Dairy"));
-    fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => {
       const patchCall = fetchSpy.mock.calls.find(([, init]) => init?.method === "PATCH");
@@ -141,12 +141,12 @@ describe("Dining preferences integration", () => {
     );
 
     expect(await screen.findByRole("heading", { name: "Dining preferences" })).toBeInTheDocument();
-    const advBtn = screen.getByRole("button", { name: /advanced location settings/i });
+    const advBtn = screen.getByRole("button", { name: /precise location \(optional\)/i });
     expect(advBtn).toHaveAttribute("aria-expanded", "false");
     expect(advBtn).toHaveTextContent(/saved coordinates active/i);
 
     fireEvent.change(screen.getByLabelText("Preferred budget (₹)"), { target: { value: "500" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => {
       expect(patchedBody).not.toBeNull();

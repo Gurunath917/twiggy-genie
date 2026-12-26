@@ -11,9 +11,9 @@
 .tg-auth-visual-pane {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: var(--space-8);
-  padding: var(--space-8) clamp(28px, 3.5vw, 48px);
+  justify-content: flex-start;
+  gap: var(--space-7);
+  padding: var(--space-7) clamp(28px, 3.5vw, 48px);
   background: var(--color-surface-linen);
   border-right: 1px solid var(--color-border);
   min-width: 0;
@@ -399,8 +399,8 @@
 }
 
 .tg-allergen-chip-grid {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
   gap: var(--space-2);
   margin-top: var(--space-2);
 }

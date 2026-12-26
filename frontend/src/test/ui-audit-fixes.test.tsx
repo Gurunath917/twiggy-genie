@@ -144,15 +144,14 @@ describe("M7.5B.2 professional UI audit fixes", () => {
     }
   });
 
-  it("keeps Sign in discoverable in header and footer for signed-out visitors and preserves city label", async () => {
+  it("keeps a single Sign in CTA in header for signed-out visitors and exposes Restaurants & delivery location", async () => {
     const { unmount } = renderAt("/", false);
     const header = screen.getByRole("banner");
     const footer = screen.getByRole("contentinfo");
     const headerSignIns = within(header).getAllByRole("link", { name: "Sign in" });
-    expect(headerSignIns.length).toBeGreaterThanOrEqual(2);
-    expect(headerSignIns.some((el) => el.classList.contains("tg-mob-only"))).toBe(true);
-    expect(headerSignIns.some((el) => el.classList.contains("tg-desk-only"))).toBe(true);
-    expect(within(footer).getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
+    expect(headerSignIns).toHaveLength(1);
+    expect(within(footer).queryByRole("link", { name: "Sign in" })).not.toBeInTheDocument();
+    expect(within(footer).queryByRole("button", { name: "Sign out" })).not.toBeInTheDocument();
     expect(document.title).toBe("Twiggy Genie — Food for your table");
     unmount();
 
@@ -167,14 +166,16 @@ describe("M7.5B.2 professional UI audit fixes", () => {
     const primaryNav = await screen.findByRole("navigation", { name: "Primary" });
     const mobileNav = screen.getByRole("navigation", { name: "Mobile navigation" });
     expect(within(primaryNav).getByRole("link", { name: "Home" })).toHaveAttribute("href", "/");
+    expect(within(primaryNav).getByRole("link", { name: "Restaurants" })).toHaveAttribute("href", "/restaurants");
     expect(within(primaryNav).getByRole("link", { name: "Ask Genie" })).toHaveAttribute("href", "/genie");
-    expect(within(primaryNav).getByRole("link", { name: "Orders" })).toHaveAttribute("href", "/orders");
+    expect(within(primaryNav).getByRole("link", { name: "My orders" })).toHaveAttribute("href", "/orders");
     expect(within(mobileNav).getByRole("link", { name: "Home" })).toHaveAttribute("href", "/");
+    expect(within(mobileNav).getByRole("link", { name: "Restaurants" })).toHaveAttribute("href", "/restaurants");
     expect(within(mobileNav).getByRole("link", { name: "Ask Genie" })).toHaveAttribute("href", "/genie");
     expect(within(mobileNav).getByRole("link", { name: "Basket" })).toHaveAttribute("href", "/basket");
     expect(within(mobileNav).getByRole("link", { name: "Orders" })).toHaveAttribute("href", "/orders");
-    expect(await screen.findByRole("link", { name: "Dining city: Bengaluru. Edit preferences" })).toBeInTheDocument();
-    expect(document.title).toBe("Browse kitchens | Twiggy Genie");
+    expect(await screen.findByRole("link", { name: "Delivery location: Bengaluru. Edit delivery location" })).toBeInTheDocument();
+    expect(document.title).toBe("Explore restaurants | Twiggy Genie");
   });
 
   it("sets clean route-specific document titles without exposing order UUIDs", async () => {

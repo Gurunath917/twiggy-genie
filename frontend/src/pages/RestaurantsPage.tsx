@@ -38,7 +38,7 @@ function parsePriceBand(raw: string | null): number | null {
 }
 
 export function RestaurantsPage() {
-  useDocumentTitle("Browse kitchens | Twiggy Genie");
+  useDocumentTitle("Explore restaurants | Twiggy Genie");
   const { status, user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -94,8 +94,8 @@ export function RestaurantsPage() {
   return (
     <Container className="tg-page">
       <PageHeading
-        title="Discover kitchens"
-        description={`Browse kitchens across six cities filtered against your saved ${DIET_LABEL[user.profile.diet].toLowerCase()} profile. Browse menus and add dishes to your basket.`}
+        title="Explore restaurants"
+        description={`Restaurants across six cities tailored to your ${DIET_LABEL[user.profile.diet].toLowerCase()} preference.`}
       />
 
       <CuisineSelector
@@ -131,12 +131,12 @@ export function RestaurantsPage() {
       <div className="tg-results-meta">
         <span className="num">
           {discovery.loading
-            ? "Loading kitchens..."
+            ? "Loading restaurants..."
             : discovery.error
               ? "Results unavailable"
-              : `${discovery.restaurants.length} ${discovery.restaurants.length === 1 ? "kitchen" : "kitchens"} in ${browseCity}`}
+              : `${discovery.restaurants.length} ${discovery.restaurants.length === 1 ? "restaurant" : "restaurants"} in ${browseCity}`}
         </span>
-        <span>Illustrative cuisine photography · Travel ETA only</span>
+        <span>Estimated travel time shown</span>
       </div>
 
       <RestaurantGrid

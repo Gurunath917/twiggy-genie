@@ -25,7 +25,7 @@ export function PreferencesPage() {
     <Container className="tg-page">
       <PageHeading
         title="Dining preferences"
-        description="Control your city, hard dietary and allergen rules, and flexible budget preference."
+        description="Personalize your delivery location, food preferences, allergies to avoid, and preferred budget."
       />
 
       <div className="tg-prefs-layout">
@@ -40,13 +40,13 @@ export function PreferencesPage() {
           />
         </div>
 
-        <aside className="tg-surface-card" aria-label="Account summary">
-          <h2 style={{ fontFamily: "var(--font-display)", fontSize: "1.2rem", margin: "0 0 12px" }}>
-            Current profile
+        <aside className="tg-surface-card" aria-label="My profile summary">
+          <h2 style={{ fontFamily: "var(--font-display)", fontSize: "1.2rem", margin: "0 0 14px" }}>
+            My profile
           </h2>
-          <dl style={{ margin: 0, display: "flex", flexDirection: "column", gap: "10px", fontSize: "0.9rem" }}>
+          <dl style={{ margin: 0, display: "flex", flexDirection: "column", gap: "12px", fontSize: "0.9rem" }}>
             <div>
-              <dt className="tg-hint">Account handle</dt>
+              <dt className="tg-hint">Username</dt>
               <dd style={{ margin: "2px 0 0", fontWeight: 600 }}>{user.username}</dd>
             </div>
             <div>
@@ -54,13 +54,13 @@ export function PreferencesPage() {
               <dd style={{ margin: "2px 0 0", fontWeight: 600 }}>{user.profile.city}</dd>
             </div>
             <div>
-              <dt className="tg-hint">Dietary restriction</dt>
+              <dt className="tg-hint">Food preference</dt>
               <dd style={{ margin: "4px 0 0" }}>
                 <Badge tone="safe">{DIET_LABEL[user.profile.diet]}</Badge>
               </dd>
             </div>
             <div>
-              <dt className="tg-hint">Allergens avoided</dt>
+              <dt className="tg-hint">Allergies to avoid</dt>
               <dd style={{ margin: "4px 0 0", display: "flex", flexWrap: "wrap", gap: "6px" }}>
                 {user.profile.allergens.length > 0 ? (
                   user.profile.allergens.map((a) => (
@@ -76,15 +76,15 @@ export function PreferencesPage() {
             <div>
               <dt className="tg-hint">Preferred budget</dt>
               <dd className="num" style={{ margin: "2px 0 0", fontWeight: 600 }}>
-                {user.profile.budget !== null ? formatRupees(user.profile.budget) : "Not set"}
+                {user.profile.budget !== null ? formatRupees(user.profile.budget) : "Flexible"}
               </dd>
             </div>
             <div>
-              <dt className="tg-hint">Delivery coordinates</dt>
+              <dt className="tg-hint">Delivery location</dt>
               <dd style={{ margin: "2px 0 0", color: "var(--color-muted)" }}>
                 {user.profile.lat !== null && user.profile.lng !== null
                   ? `${user.profile.lat}, ${user.profile.lng}`
-                  : "Using city center estimate"}
+                  : "Estimated from your city centre"}
               </dd>
             </div>
           </dl>

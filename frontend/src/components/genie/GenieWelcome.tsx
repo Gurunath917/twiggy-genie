@@ -5,6 +5,7 @@ import { formatRupees } from "../../utils/format";
 import {
   CheckIcon,
   ClockIcon,
+  ClocheIcon,
   LeafIcon,
   SearchIcon,
   SproutIcon,
@@ -53,16 +54,19 @@ export function GenieWelcome({
 
   return (
     <section className="tg-genie-welcome" aria-labelledby="genie-welcome-heading">
-      <div className="tg-hero-kicker" style={{ marginBottom: "10px" }}>
+      <div className="tg-genie-avatar-lg" aria-hidden="true">
+        <ClocheIcon width="24" height="24" />
+      </div>
+      <div className="tg-hero-kicker" style={{ marginBottom: "8px" }}>
         <CheckIcon />
         <span>
           {DIET_LABEL[profile.diet]} · {profile.city} · {allergensText}
           {budgetText}
         </span>
       </div>
-      <h1 id="genie-welcome-heading">What sounds delicious today?</h1>
+      <h1 id="genie-welcome-heading">What are you craving today?</h1>
       <p className="tg-genie-welcome-copy">
-        Ask for a craving or budget — Genie matches live kitchens to your saved diet and allergens.
+        Tell me your mood, budget or favourite cuisine. I&apos;ll use your saved dining preferences.
       </p>
 
       <div className="tg-starter-grid" role="group" aria-label="Starter meal prompts">

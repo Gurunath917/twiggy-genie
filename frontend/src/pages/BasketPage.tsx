@@ -12,6 +12,7 @@ import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Dialog } from "../components/ui/Dialog";
 import { EmptyState, ErrorState, Skeleton } from "../components/ui/Feedback";
+import { EmptyBasketMark, PinIcon } from "../components/ui/Icons";
 import { Container, PageHeading } from "../components/ui/Layout";
 
 export function BasketPage() {
@@ -143,12 +144,18 @@ export function BasketPage() {
       <Container className="tg-page">
         <PageHeading title="Your basket" description="Your selected dishes appear here." />
         <EmptyState
-          title="Your basket is empty"
-          message="Explore kitchens matched to your dietary preferences to start building an order."
+          icon={<EmptyBasketMark />}
+          title="Your basket is waiting"
+          message="Discover something delicious and add your favourite dishes."
           action={
-            <Link to="/restaurants" className="tg-btn tg-btn-primary">
-              Browse kitchens
-            </Link>
+            <div style={{ display: "flex", gap: "10px", justifyContent: "center", flexWrap: "wrap" }}>
+              <Link to="/restaurants" className="tg-btn tg-btn-primary">
+                Explore restaurants
+              </Link>
+              <Link to="/genie" className="tg-btn">
+                Ask Genie
+              </Link>
+            </div>
           }
         />
       </Container>
@@ -302,6 +309,22 @@ export function BasketPage() {
 
         <aside className="tg-summary-card" aria-label="Order summary">
           <h2>Order summary</h2>
+
+          {user && (
+            <div className="tg-delivery-strip">
+              <div className="tg-delivery-strip-main">
+                <PinIcon width="15" height="15" />
+                <div>
+                  <span className="tg-delivery-strip-label">Delivering to</span>
+                  <strong className="tg-delivery-strip-city">{user.profile.city}</strong>
+                </div>
+              </div>
+              <Link to="/preferences#delivery-location" className="tg-link" style={{ fontSize: "0.8rem", flexShrink: 0 }}>
+                Add or update address
+              </Link>
+            </div>
+          )}
+
           <div className="tg-sum-row">
             <span>Items subtotal ({itemCount})</span>
             <span className="num">{formatRupees(cart.subtotal)}</span>

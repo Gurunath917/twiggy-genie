@@ -226,7 +226,7 @@ describe("M7.4 Live Genie Concierge integration", () => {
     });
 
     renderWithAuth("/genie");
-    expect(await screen.findByRole("heading", { name: "What sounds delicious today?" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "What are you craving today?" })).toBeInTheDocument();
     expect(screen.getByText("Spicy dinner.")).toBeInTheDocument();
     expect(screen.getByText("Vegetarian meals under ₹300.")).toBeInTheDocument();
     expect(screen.getByText("Jain-friendly lunch.")).toBeInTheDocument();
@@ -448,7 +448,7 @@ describe("M7.4 Live Genie Concierge integration", () => {
 
     expect(await screen.findByText("Verified update")).toBeInTheDocument();
     expect(postCartCalls).toBe(0);
-    expect(screen.getByLabelText("1 items in basket")).toBeInTheDocument();
+    expect(within(screen.getByRole("banner")).getByRole("link", { name: "Basket, 1 item" })).toBeInTheDocument();
     expect(screen.getAllByText("₹343").length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText("₹111")).not.toBeInTheDocument();
   });

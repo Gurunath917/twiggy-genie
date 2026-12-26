@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../App";
@@ -151,7 +151,9 @@ describe("Cart management, menu ADD, switching, and isolation", () => {
 
     renderAt("/restaurants/R001");
     fireEvent.click(await screen.findByRole("button", { name: "Add Mysore Masala Dosa" }));
-    expect(await screen.findByLabelText("1 items in basket")).toHaveTextContent("1");
+    await waitFor(() => {
+      expect(within(screen.getByRole("banner")).getByRole("link", { name: "Basket, 1 item" })).toBeInTheDocument();
+    });
 
     // Navigate to basket via header link.
     fireEvent.click(screen.getAllByRole("link", { name: /basket/i })[0]);
@@ -173,7 +175,7 @@ describe("Cart management, menu ADD, switching, and isolation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Clear basket" }));
     const confirmBtns = screen.getAllByRole("button", { name: "Clear basket" });
     fireEvent.click(confirmBtns[confirmBtns.length - 1]);
-    expect(await screen.findByText("Your basket is empty")).toBeInTheDocument();
+    expect(await screen.findByText("Your basket is waiting")).toBeInTheDocument();
     expect(calls.some((c) => c === "DELETE /api/cart")).toBe(true);
   });
 
@@ -220,7 +222,9 @@ describe("Cart management, menu ADD, switching, and isolation", () => {
       await Promise.resolve();
     });
 
-    expect(await screen.findByLabelText("1 items in basket")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(within(screen.getByRole("banner")).getByRole("link", { name: "Basket, 1 item" })).toBeInTheDocument();
+    });
     expect(addCalls).toBe(1);
   });
 
@@ -264,7 +268,7 @@ describe("Cart management, menu ADD, switching, and isolation", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(/couldn't confirm whether that item was added/i);
     expect(postCalls).toBe(1);
     await waitFor(() => expect(cartGetCalls).toBeGreaterThanOrEqual(2));
-    expect(screen.getByLabelText("1 items in basket")).toBeInTheDocument();
+    expect(within(screen.getByRole("banner")).getByRole("link", { name: "Basket, 1 item" })).toBeInTheDocument();
   });
 
   it("handles restaurant switching cancel and explicit confirm_switch=true", async () => {
@@ -366,13 +370,16 @@ describe("Cart management, menu ADD, switching, and isolation", () => {
     });
 
     renderAt("/restaurants/R001");
-    expect(await screen.findByLabelText("1 items in basket")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(within(screen.getByRole("banner")).getByRole("link", { name: "Basket, 1 item" })).toBeInTheDocument();
+    });
     fireEvent.click(screen.getByRole("button", { name: "Increase quantity of Mysore Masala Dosa" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/contains an allergen/i);
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Sign out" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: /account menu for/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" }));
     await waitFor(() => {
-      expect(screen.queryByLabelText("1 items in basket")).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Basket, 1 item" })).not.toBeInTheDocument();
     });
   });
 

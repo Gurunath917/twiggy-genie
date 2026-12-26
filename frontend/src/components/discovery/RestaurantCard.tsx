@@ -15,10 +15,10 @@ export function formatPriceBand(band: number): string {
 }
 
 /**
- * Concept D v2 editorial restaurant card.
+ * Concept D v3 restaurant card.
  * - Uses semantic <article> with a single stretched heading link (no nested controls).
- * - Renders restaurant.description strictly as escaped plain text.
- * - Labels cuisine imagery as illustrative category photography.
+ * - Intentionally omits untrusted raw restaurant.description text; renders only
+ *   trusted structured catalog fields so instruction-like descriptions never reach customers.
  */
 export function RestaurantCard({ restaurant, savedCity }: RestaurantCardProps) {
   const asset = getCuisineAsset(restaurant.cuisine);
@@ -38,7 +38,7 @@ export function RestaurantCard({ restaurant, savedCity }: RestaurantCardProps) {
         {asset ? (
           <FoodImage
             src={asset.src}
-            alt={`Illustrative ${restaurant.cuisine} category photo for ${restaurant.name}`}
+            alt={`${restaurant.cuisine} category photo for ${restaurant.name}`}
             width={asset.width}
             height={asset.height}
           />
@@ -52,38 +52,41 @@ export function RestaurantCard({ restaurant, savedCity }: RestaurantCardProps) {
         </span>
       </div>
 
-      <header className="tg-rest-head">
-        <h3 className="tg-rest-name">
-          <Link to={`/restaurants/${encodeURIComponent(restaurant.id)}`} className="tg-card-link">
-            {restaurant.name}
-          </Link>
-        </h3>
-        <span
-          className="tg-rating-pill num"
-          aria-label={`Rated ${restaurant.rating.toFixed(1)} out of 5`}
-        >
-          <StarIcon />
-          <span>{restaurant.rating.toFixed(1)}</span>
-        </span>
-      </header>
+      <div className="tg-rest-body">
+        <header className="tg-rest-head">
+          <h3 className="tg-rest-name">
+            <Link to={`/restaurants/${encodeURIComponent(restaurant.id)}`} className="tg-card-link">
+              {restaurant.name}
+            </Link>
+          </h3>
+          <span
+            className="tg-rating-pill num"
+            aria-label={`Rated ${restaurant.rating.toFixed(1)} out of 5`}
+          >
+            <StarIcon />
+            <span>{restaurant.rating.toFixed(1)}</span>
+          </span>
+        </header>
 
-      <div className="tg-rest-content">
         <p className="tg-rest-meta">
           {restaurant.cuisine} · {priceLabel} · {restaurant.city}
           {isCrossCity ? " (browse only)" : ""}
         </p>
-        <p className="tg-rest-desc">{restaurant.description}</p>
-      </div>
 
-      <footer className="tg-rest-foot">
-        <span className="tg-rest-eta num">
-          <ClockIcon />
-          <span>{etaText}</span>
-        </span>
-        <span className="tg-rest-cta" aria-hidden="true">
-          View menu →
-        </span>
-      </footer>
+        <p className="tg-rest-hours num">
+          Hours {restaurant.open_hours} IST
+        </p>
+
+        <footer className="tg-rest-foot">
+          <span className="tg-rest-eta num">
+            <ClockIcon />
+            <span>{etaText}</span>
+          </span>
+          <span className="tg-rest-cta" aria-hidden="true">
+            View menu →
+          </span>
+        </footer>
+      </div>
     </article>
   );
 }

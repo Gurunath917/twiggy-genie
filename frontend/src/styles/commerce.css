@@ -392,6 +392,99 @@
   color: var(--color-ink-soft);
 }
 
+/* Delivery info strips & Preferences sections (Concept D v3) */
+.tg-empty-icon {
+  display: inline-grid;
+  place-items: center;
+  margin-bottom: var(--space-3);
+}
+
+.tg-delivery-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: var(--space-4);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-linen);
+  border: 1px solid var(--color-border);
+  flex-wrap: wrap;
+}
+
+.tg-delivery-strip-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-accent-hover);
+}
+
+.tg-delivery-strip-label {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--color-muted);
+  line-height: 1.2;
+}
+
+.tg-delivery-strip-city {
+  display: block;
+  font-size: 0.88rem;
+  color: var(--color-ink);
+}
+
+.tg-checkout-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.tg-checkout-delivery {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 10px;
+  font-size: 0.84rem;
+  color: var(--color-ink-soft);
+}
+
+.tg-checkout-delivery svg {
+  color: var(--color-accent-hover);
+  flex-shrink: 0;
+}
+
+.tg-pref-section {
+  padding-bottom: var(--space-5);
+  margin-bottom: var(--space-5);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.tg-pref-section:last-of-type {
+  border-bottom: 0;
+  padding-bottom: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.tg-pref-section-title {
+  font-family: var(--font-display);
+  font-size: 1.12rem;
+  font-weight: 700;
+  color: var(--color-ink);
+  margin: 0 0 var(--space-3);
+}
+
+.tg-pref-save-row {
+  padding-top: var(--space-2);
+}
+
+@media (max-width: 860px) {
+  .tg-pref-save-row .tg-btn {
+    width: 100%;
+    min-height: 48px;
+  }
+}
+
 /* Responsive */
 @media (max-width: 960px) {
   .tg-commerce-grid {

@@ -143,7 +143,8 @@ describe("Restaurant menu browsing, dietary honesty, and safety boundaries", () 
     });
 
     const { container } = renderMenu("/restaurants/R013");
-    expect(await screen.findByRole("heading", { name: "Monsoon Coastal Kitchen" })).toBeInTheDocument();
+    await screen.findByText("Monsoon Coastal Kitchen");
+    expect(screen.getByRole("heading", { name: "Monsoon Coastal Kitchen" })).toBeInTheDocument();
 
     // Closed & cross-city notices + honest dietary/cross-contamination messaging (no milestone jargon).
     expect(screen.getByText(/currently closed in India time \(IST\)/i)).toBeInTheDocument();
@@ -152,9 +153,9 @@ describe("Restaurant menu browsing, dietary honesty, and safety boundaries", () 
     expect(screen.getByText(/cannot guarantee zero cross-contamination/i)).toBeInTheDocument();
     expect(container.textContent).not.toMatch(/M7\.\d|tighten-only|soft preference/i);
 
-    // Escaped plain-text description (no injected <b> element).
-    expect(screen.getByText(/<b>raw tag test<\/b>/i)).toBeInTheDocument();
-    expect(container.querySelector(".tg-menu-desc b")).toBeNull();
+    // Untrusted raw restaurant description must NOT render in customer-facing menu header.
+    expect(screen.queryByText(/<b>raw tag test<\/b>/i)).not.toBeInTheDocument();
+    expect(container.querySelector(".tg-menu-desc")).toBeNull();
 
     // Duplicate dish names rendered separately via internal dish IDs without exposing IDs as visible text.
     const d1 = container.querySelector('[data-dish-id="D0101"]')!;
@@ -172,8 +173,8 @@ describe("Restaurant menu browsing, dietary honesty, and safety boundaries", () 
     expect(d1).not.toHaveTextContent("Jain-friendly");
     expect(d2).toHaveTextContent("Jain-friendly");
 
-    // Empty allergens MUST say "No listed allergen tags", never "allergen-free" or "verified safe".
-    expect(d1).toHaveTextContent("No listed allergen tags");
+    // Empty allergens MUST say "No allergens listed", never "allergen-free" or "verified safe".
+    expect(d1).toHaveTextContent("No allergens listed");
     expect(container.textContent?.toLowerCase()).not.toContain("allergen-free");
     expect(container.textContent?.toLowerCase()).not.toContain("verified safe");
 
@@ -229,7 +230,7 @@ describe("Restaurant menu browsing, dietary honesty, and safety boundaries", () 
 
     // Client-side dish search narrows loaded dishes without extra server request.
     const callsBeforeSearch = menuUrls.length;
-    fireEvent.change(screen.getByLabelText("Search loaded dishes"), { target: { value: "Fish Fry" } });
+    fireEvent.change(screen.getByLabelText("Search dishes"), { target: { value: "Fish Fry" } });
     expect(await screen.findByText(/showing 1 of 4 loaded dishes/i)).toBeInTheDocument();
     expect(menuUrls.length).toBe(callsBeforeSearch);
 
@@ -283,7 +284,7 @@ describe("Restaurant menu browsing, dietary honesty, and safety boundaries", () 
 
     renderMenu("/restaurants/R999");
     expect(await screen.findByRole("heading", { name: "Kitchen not found" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Browse all kitchens" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Explore restaurants" })).toHaveAttribute(
       "href",
       "/restaurants",
     );

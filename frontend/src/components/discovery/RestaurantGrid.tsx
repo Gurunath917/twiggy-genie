@@ -33,14 +33,14 @@ export function RestaurantGrid({
   useEffect(() => {
     let next = "";
     if (loading) {
-      next = "Loading kitchens...";
+      next = "Loading restaurants...";
     } else if (error) {
-      next = "Unable to load kitchens.";
+      next = "Unable to load restaurants.";
     } else {
       next =
         restaurants.length === 1
-          ? "Showing 1 kitchen."
-          : `Showing ${restaurants.length} kitchens.`;
+          ? "Showing 1 restaurant."
+          : `Showing ${restaurants.length} restaurants.`;
     }
     if (next === lastMsgRef.current) {
       next = `${next}\u00A0`;
@@ -76,7 +76,7 @@ export function RestaurantGrid({
 
       {!loading && error && (
         <ErrorState
-          title="Couldn't load kitchens"
+          title="Couldn't load restaurants"
           message={error}
           action={
             <Button variant="primary" size="sm" onClick={onRetry}>
@@ -88,11 +88,11 @@ export function RestaurantGrid({
 
       {!loading && !error && restaurants.length === 0 && (
         <EmptyState
-          title="No kitchens match these filters"
+          title="No restaurants match these filters"
           message={
             openOnly
-              ? "Try clearing a filter, switching cuisine, or including kitchens that are currently closed."
-              : "No kitchens matched your search and saved dietary preferences in this city."
+              ? "Try clearing a filter, switching cuisine, or including restaurants that are currently closed."
+              : "No restaurants matched your search and saved dietary preferences in this city."
           }
           action={
             <div className="tg-empty-actions">
@@ -101,7 +101,7 @@ export function RestaurantGrid({
               </Button>
               {openOnly && onShowClosed && (
                 <Button size="sm" onClick={onShowClosed}>
-                  Include closed kitchens
+                  Include closed restaurants
                 </Button>
               )}
             </div>

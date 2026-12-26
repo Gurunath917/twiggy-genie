@@ -116,7 +116,7 @@ export function HomePage() {
             </div>
             <h1>Good food, tailored to your table.</h1>
             <p className="tg-hero-lead">
-              Discover meals matched to your dietary needs and allergen restrictions, plus your preferred budget — by browsing kitchens or asking Genie.
+              Discover meals that match your taste, dietary needs and budget.
             </p>
 
             <form className="tg-hero-crave" onSubmit={handleCravingSubmit} role="search" aria-label="Ask Genie what you are craving">
@@ -130,7 +130,7 @@ export function HomePage() {
                 id="hero-craving-input"
                 type="text"
                 maxLength={200}
-                placeholder="Tell Genie what you're craving..."
+                placeholder="What are you craving today?"
                 value={craving}
                 onChange={(e) => setCraving(e.target.value)}
               />
@@ -141,7 +141,7 @@ export function HomePage() {
 
             <div className="tg-hero-actions">
               <Link to={directoryHref} className="tg-btn">
-                Browse kitchens
+                Explore restaurants
               </Link>
               {isAuth && user.profile.budget !== null && (
                 <Link to="/preferences" className="tg-btn tg-btn-quiet">
@@ -160,11 +160,6 @@ export function HomePage() {
               <Link to="/restaurants?cuisine=Healthy" className="tg-q-pill">
                 Healthy bowls
               </Link>
-              {!isAuth && (
-                <Link to="/login" className="tg-q-pill">
-                  Sign in to personalize
-                </Link>
-              )}
             </div>
           </div>
 
@@ -179,10 +174,6 @@ export function HomePage() {
                 priority="high"
               />
             </div>
-            <figcaption className="tg-hero-cap">
-              <span>Illustrative category photography</span>
-              <span>Whole-rupee dish prices</span>
-            </figcaption>
           </figure>
         </div>
       </section>
@@ -191,11 +182,7 @@ export function HomePage() {
         <div className="tg-section-head" style={{ marginTop: 0 }}>
           <div>
             <h2>Explore by cuisine</h2>
-            <p>
-              {isAuth
-                ? "Select a category to filter kitchens below using illustrative photography."
-                : "Browse illustrative categories spanning all eight cuisines in our catalog."}
-            </p>
+            <p>Explore your favourite flavours.</p>
           </div>
           {isAuth && selectedCuisine ? (
             <Button variant="quiet" size="sm" onClick={() => setSelectedCuisine(null)}>
@@ -215,17 +202,17 @@ export function HomePage() {
         />
 
         {isAuth ? (
-          <section aria-labelledby="matched-heading" style={{ marginTop: "36px" }}>
+          <section aria-labelledby="matched-heading" style={{ marginTop: "32px" }}>
             <div className="tg-section-head" style={{ marginTop: 0 }}>
               <div>
-                <h2 id="matched-heading">Matched to your preferences</h2>
+                <h2 id="matched-heading">Picked for your preferences</h2>
                 <p>
-                  Live kitchens in <strong>{effectiveCity}</strong> screened against your saved{" "}
-                  {DIET_LABEL[user.profile.diet].toLowerCase()} profile. Browse menus and build your basket.
+                  Open restaurants in <strong>{effectiveCity}</strong> matching your{" "}
+                  {DIET_LABEL[user.profile.diet].toLowerCase()} preference.
                 </p>
               </div>
               <Link to={directoryHref} className="tg-btn tg-btn-quiet tg-btn-sm">
-                Full directory
+                View all restaurants
               </Link>
             </div>
 
@@ -251,12 +238,12 @@ export function HomePage() {
             <div className="tg-results-meta">
               <span className="num">
                 {discovery.loading
-                  ? "Searching kitchens..."
+                  ? "Finding restaurants..."
                   : discovery.error
                     ? "Results unavailable"
-                    : `${discovery.restaurants.length} ${discovery.restaurants.length === 1 ? "kitchen" : "kitchens"} in ${effectiveCity}`}
+                    : `${discovery.restaurants.length} ${discovery.restaurants.length === 1 ? "restaurant" : "restaurants"} in ${effectiveCity}`}
               </span>
-              <span>Illustrative cuisine photography · Travel time only</span>
+              <span>Estimated travel time shown</span>
             </div>
 
             <RestaurantGrid
@@ -273,15 +260,12 @@ export function HomePage() {
         ) : (
           <section className="tg-next-card" aria-labelledby="matched-heading">
             <div>
-              <h2 id="matched-heading">Matched to your preferences</h2>
+              <h2 id="matched-heading">Restaurants for you</h2>
               <p>
-                Sign in or create an account to browse live kitchens and menus filtered deterministically against your saved city, dietary preference, allergen exclusions, and preferred budget.
+                Personalize your city, dietary preference, allergens and budget to browse menus tailored to your table.
               </p>
             </div>
             <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-              <Link to="/login" className="tg-btn">
-                Sign in
-              </Link>
               <Link to="/register" className="tg-btn tg-btn-primary">
                 Create account
               </Link>

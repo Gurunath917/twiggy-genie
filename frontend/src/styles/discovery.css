@@ -243,25 +243,31 @@
   flex-wrap: wrap;
 }
 
-/* Restaurant Grid & Cards */
+/* Restaurant Grid & Cards (Concept D v3 — brighter white surfaces, ~16% shorter media) */
 .tg-rest-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 20px 20px;
+  gap: 20px;
 }
 
 .tg-rest-card {
   container-type: inline-size;
   display: flex;
   flex-direction: column;
-  background: transparent;
+  background: var(--color-surface);
   position: relative;
   border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  transition: transform var(--duration-card) var(--ease-standard),
+    box-shadow var(--duration-card) var(--ease-standard),
+    border-color var(--duration-card) var(--ease-standard);
 }
 
 .tg-rest-card:has(a.tg-card-link:focus-visible) {
   outline: var(--focus-ring);
-  outline-offset: 4px;
+  outline-offset: 3px;
 }
 
 .tg-rest-card a.tg-card-link:focus-visible {
@@ -285,23 +291,22 @@
 }
 
 .tg-rest-media {
-  aspect-ratio: 16 / 10;
-  border-radius: var(--radius-md);
+  aspect-ratio: 16 / 8.5;
   overflow: hidden;
   background: var(--color-surface-sand);
   position: relative;
-  margin-bottom: 9px;
 }
 
 .tg-rest-media img {
   transition: transform var(--duration-card) var(--ease-standard);
 }
 
-.tg-rest-card {
-  transition: transform var(--duration-card) var(--ease-standard);
-}
-
 @media (hover: hover) and (pointer: fine) {
+  .tg-rest-card:has(a.tg-card-link:hover) {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-md);
+    border-color: var(--color-border-strong);
+  }
   .tg-rest-card:has(a.tg-card-link:hover) .tg-rest-media img {
     transform: scale(1.03);
   }
@@ -312,6 +317,13 @@
 
 .tg-rest-card:has(a.tg-card-link:active) {
   transform: scale(0.992);
+}
+
+.tg-rest-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  padding: 13px 15px 12px;
 }
 
 .tg-rest-card.is-closed .tg-rest-media img {
@@ -368,20 +380,15 @@
 }
 
 .tg-rest-meta {
-  font-size: 0.82rem;
+  font-size: 0.83rem;
   color: var(--color-muted);
-  margin: 3px 0 0;
+  margin: 4px 0 0;
 }
 
-.tg-rest-desc {
-  font-size: 0.84rem;
-  color: var(--color-ink-soft);
-  margin: 6px 0 10px;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  overflow-wrap: anywhere;
+.tg-rest-hours {
+  font-size: 0.79rem;
+  color: var(--color-muted);
+  margin: 3px 0 10px;
 }
 
 .tg-rest-foot {
@@ -392,7 +399,7 @@
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  font-size: 0.8rem;
+  font-size: 0.81rem;
   color: var(--color-muted);
 }
 
@@ -449,7 +456,7 @@
 }
 
 .tg-skel-media {
-  aspect-ratio: 16 / 10;
+  aspect-ratio: 16 / 8.5;
   border-radius: var(--radius-md);
 }
 
@@ -501,15 +508,15 @@
 
 .tg-menu-hero {
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(220px, 0.55fr);
-  gap: var(--space-5);
+  grid-template-columns: minmax(0, 1.45fr) minmax(200px, 0.55fr);
+  gap: var(--space-4);
   align-items: center;
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
-  padding: var(--space-4) var(--space-5);
+  padding: var(--space-3) var(--space-5);
   box-shadow: var(--shadow-sm);
-  margin-bottom: var(--space-4);
+  margin-bottom: var(--space-3);
 }
 
 .tg-menu-title-row {
@@ -570,9 +577,10 @@
   border: 1px solid var(--color-safe-border);
   color: var(--color-safe);
   border-radius: var(--radius-sm);
-  padding: var(--space-3) var(--space-4);
-  font-size: 0.85rem;
-  margin-bottom: var(--space-4);
+  padding: 10px 14px;
+  font-size: 0.83rem;
+  line-height: 1.45;
+  margin-bottom: var(--space-3);
 }
 
 .tg-safety-banner p {
@@ -606,12 +614,21 @@
 }
 
 .tg-menu-filters-toggle {
+  display: inline-flex;
   min-height: 44px;
   flex-shrink: 0;
 }
 
 .tg-menu-advanced {
+  display: none;
   margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+}
+
+.tg-menu-advanced.is-open {
+  display: block;
+  animation: tg-enter-rise var(--duration-expand) var(--ease-standard) both;
 }
 
 .tg-menu-filter-grid {
@@ -661,7 +678,7 @@
   justify-content: space-between;
   align-items: flex-start;
   gap: 14px;
-  padding: 16px 6px;
+  padding: 13px 6px;
   border-bottom: 1px solid var(--color-border);
   min-width: 0;
   transition: background var(--duration-card) var(--ease-standard);
@@ -823,7 +840,9 @@
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 6px;
+  justify-content: flex-start;
+  gap: 8px;
+  min-width: 84px;
   flex-shrink: 0;
   text-align: right;
 }

@@ -284,14 +284,14 @@ export function RestaurantMenuPage() {
       <Container className="tg-page">
         <Link to="/restaurants" className="tg-back-link">
           <ArrowLeftIcon />
-          <span>Back to kitchens</span>
+          <span>Back to restaurants</span>
         </Link>
         <ErrorState
           title="Kitchen not found"
-          message="We couldn't find that kitchen. It may have been removed or the link may be incorrect."
+          message="We couldn't find that restaurant. It may have been removed or the link may be incorrect."
           action={
             <Link to="/restaurants" className="tg-btn tg-btn-primary tg-btn-sm">
-              Browse all kitchens
+              Explore restaurants
             </Link>
           }
         />
@@ -303,7 +303,7 @@ export function RestaurantMenuPage() {
     <Container className="tg-page">
       <Link to="/restaurants" className="tg-back-link">
         <ArrowLeftIcon />
-        <span>Back to kitchens</span>
+        <span>Back to restaurants</span>
       </Link>
 
       {data.loadingDetail && !data.detail && (
@@ -342,27 +342,24 @@ export function RestaurantMenuPage() {
             </div>
 
             {data.detail && (
-              <>
-                <div className="tg-menu-meta-list">
-                  <span>{data.detail.cuisine}</span>
-                  <span>{formatPriceBand(data.detail.price_band)}</span>
-                  <span className="tg-rating-pill num">
-                    <StarIcon />
-                    <span>{data.detail.rating.toFixed(1)}</span>
-                  </span>
-                  <span>{data.detail.city}</span>
-                  <span className="tg-meta-item num">
-                    <ClockIcon />
-                    <span>Hours {data.detail.open_hours} IST</span>
-                  </span>
-                  <span className="tg-meta-item num">
-                    {data.detail.eta_is_estimated
-                      ? `~${data.detail.eta_minutes} min travel (est.)`
-                      : `${data.detail.eta_minutes} min travel`}
-                  </span>
-                </div>
-                <p className="tg-menu-desc">{data.detail.description}</p>
-              </>
+              <div className="tg-menu-meta-list">
+                <span>{data.detail.cuisine}</span>
+                <span>{formatPriceBand(data.detail.price_band)}</span>
+                <span className="tg-rating-pill num">
+                  <StarIcon />
+                  <span>{data.detail.rating.toFixed(1)}</span>
+                </span>
+                <span>{data.detail.city}</span>
+                <span className="tg-meta-item num">
+                  <ClockIcon />
+                  <span>Hours {data.detail.open_hours} IST</span>
+                </span>
+                <span className="tg-meta-item num">
+                  {data.detail.eta_is_estimated
+                    ? `~${data.detail.eta_minutes} min travel (est.)`
+                    : `${data.detail.eta_minutes} min travel`}
+                </span>
+              </div>
             )}
           </div>
 
@@ -371,13 +368,12 @@ export function RestaurantMenuPage() {
               <div className="tg-menu-img-wrap">
                 <FoodImage
                   src={cuisineAsset.src}
-                  alt={`Illustrative ${data.detail?.cuisine ?? ""} cuisine category image`}
+                  alt={`${data.detail?.cuisine ?? ""} category image`}
                   width={cuisineAsset.width}
                   height={cuisineAsset.height}
                   eager
                 />
               </div>
-              <figcaption>Illustrative {data.detail?.cuisine} category photography</figcaption>
             </figure>
           )}
         </section>
@@ -411,7 +407,7 @@ export function RestaurantMenuPage() {
 
       <section className="tg-safety-banner" aria-label="Dietary and allergen filtering notice">
         <p>
-          <strong>Filtered for your saved profile:</strong> {DIET_LABEL[user.profile.diet]}
+          <strong>Matched to your preferences:</strong> {DIET_LABEL[user.profile.diet]}
           {user.profile.allergens.length > 0
             ? ` · Excluding ${user.profile.allergens.map((a) => ALLERGEN_LABEL[a] ?? a.replace("_", " ")).join(", ")}`
             : " · No saved allergen exclusions"}
@@ -426,7 +422,7 @@ export function RestaurantMenuPage() {
         <div className="tg-menu-search-bar">
           <InputField
             id="menu-search"
-            label="Search loaded dishes"
+            label="Search dishes"
             type="search"
             placeholder="Search dish name..."
             value={dishSearch}
@@ -567,7 +563,6 @@ export function RestaurantMenuPage() {
                 ? `Showing ${visibleDishes.length} of ${data.dishes.length} loaded dishes`
                 : `${visibleDishes.length} compatible ${visibleDishes.length === 1 ? "dish" : "dishes"}`}
         </span>
-        <span>Individual dish photos are not shown; category image is illustrative.</span>
       </div>
 
       {data.loadingMenu && (

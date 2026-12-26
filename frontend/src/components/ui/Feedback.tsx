@@ -21,16 +21,19 @@ export function Skeleton({ height = 88, width = "100%" }: { height?: number; wid
 }
 
 export function EmptyState({
+  icon,
   title,
   message,
   action,
 }: {
+  icon?: ReactNode;
   title: string;
   message: string;
   action?: ReactNode;
 }) {
   return (
     <div className="tg-empty" role="status">
+      {icon && <div className="tg-empty-icon">{icon}</div>}
       <h2>{title}</h2>
       <p>{message}</p>
       {action}

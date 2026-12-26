@@ -67,7 +67,7 @@ export function AllergenTags({ allergens }: { allergens: string[] }) {
   if (!allergens || allergens.length === 0) {
     return (
       <span className="tg-allergen-missing">
-        No listed allergen tags
+        No allergens listed
       </span>
     );
   }

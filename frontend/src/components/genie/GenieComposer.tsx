@@ -92,7 +92,7 @@ export function GenieComposer({
           className="tg-genie-textarea"
           rows={1}
           value={value}
-          placeholder="Tell Genie what you're craving, a budget, or ask about your basket..."
+          placeholder="Ask Genie about your meal…"
           aria-invalid={Boolean(error || overLimit) || undefined}
           aria-describedby={error || overLimit ? `${hintId} ${errorId}` : hintId}
           onChange={(e) => onChange(e.target.value)}
