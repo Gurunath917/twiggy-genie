@@ -165,6 +165,7 @@ class Settings(BaseSettings):
     jwt_ttl_seconds: int = Field(default=3600, ge=60)
     auth_rate_limit_register_per_min: int = Field(default=5, ge=1)
     auth_rate_limit_login_per_min: int = Field(default=10, ge=1)
+    auth_rate_limit_eval_token_per_min: int = Field(default=120, ge=1)
 
     groq_api_key: SecretStr | None = None
     llm_base_url: str = "https://api.groq.com/openai/v1"

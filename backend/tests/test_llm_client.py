@@ -859,8 +859,8 @@ class TestLLMClient(unittest.IsolatedAsyncioTestCase):
         application = create_app()
         paths = application.openapi()["paths"]
         operations = [op for item in paths.values() for op in item.values()]
-        self.assertEqual(len(paths), 17)
-        self.assertEqual(len(operations), 21)
+        self.assertEqual(len(paths), 18)
+        self.assertEqual(len(operations), 22)
         self.assertEqual(sum(bool(op.get("security")) for op in operations), 17)
         self.assertNotIn("/mcp", paths)
         route_names = {getattr(route, "name", "") for route in application.routes}

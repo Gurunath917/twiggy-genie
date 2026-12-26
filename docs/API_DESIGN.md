@@ -1,6 +1,6 @@
 # Twiggy Genie — REST API Design
 
-> **Status note:** Historical early API design snapshot preserved below. The live FastAPI router implements **21 HTTP operations across 17 `/api` paths** (including `POST /api/chat` SSE) plus `/mcp`, the Genie agent, React frontend, and evaluation harness. See [EVALUATOR_GUIDE.md](EVALUATOR_GUIDE.md) and [README.md](../README.md).
+> **Status note:** Historical early API design snapshot preserved below. The live FastAPI router implements **22 HTTP operations across 18 `/api` paths** (including `POST /api/chat` SSE and `POST /api/eval/token`) plus `/mcp`, the Genie agent, React frontend, and evaluation harness. See [EVALUATOR_GUIDE.md](EVALUATOR_GUIDE.md) and [README.md](../README.md).
 
 **M1–M4 implemented.** The [router inventory](EVALUATOR_GUIDE.md#implemented-api-endpoints) contains 20 operations on 16 paths under `/api`. Registration, login and the two health operations are public. All other implemented operations require `Authorization: Bearer <JWT>`. The streaming chat contract in §6 is planned for M6.
 

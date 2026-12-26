@@ -1,3 +1,6 @@
+import secrets
+from uuid import uuid4
+
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +22,7 @@ from app.schemas.auth import (
     RegisterRequest,
     UserOut,
 )
+from app.schemas.eval_token import EvalTokenRequest, EvalTokenResponse
 
 
 def _extract_constraint_name(exc: IntegrityError) -> str | None:
@@ -165,3 +169,25 @@ async def authenticate_user(
 
     token, expires_in = create_access_token(user.id)
     return LoginResponse(token=token, token_type="bearer", expires_in=expires_in)
+
+
+async def issue_eval_token(
+    session: AsyncSession, payload: EvalTokenRequest
+) -> EvalTokenResponse:
+    """Create a fresh isolated non-admin evaluation user and issue a bearer JWT."""
+    get_settings().require_jwt_secret()
+
+    register_payload = RegisterRequest(
+        username=f"eval_{uuid4().hex}",
+        password=secrets.token_urlsafe(32),
+        diet=payload.to_diet_enum(),
+        allergens=payload.allergens,
+        city=payload.city,
+        budget=payload.budget,
+        address_line=None,
+        lat=None,
+        lng=None,
+    )
+    user_out = await register_user(session, register_payload)
+    token, _ = create_access_token(user_out.id)
+    return EvalTokenResponse(token=token)

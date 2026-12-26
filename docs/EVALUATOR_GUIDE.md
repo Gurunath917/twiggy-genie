@@ -6,7 +6,7 @@ This guide holds the detailed technical reference, full API and SSE inventories,
 
 ## Implemented API Endpoints
 
-Registered in [backend/app/api/router.py](../backend/app/api/router.py): **21 HTTP operations across 17 unique `/api` paths** (**4 public**, **17 Bearer-authenticated**), excluding FastAPI docs and `/mcp`. Detailed payloads and status codes live in [API_DESIGN.md](API_DESIGN.md).
+Registered in [backend/app/api/router.py](../backend/app/api/router.py): **22 HTTP operations across 18 unique `/api` paths** (**5 public**, **17 Bearer-authenticated**), excluding FastAPI docs and `/mcp`. Detailed payloads and status codes live in [API_DESIGN.md](API_DESIGN.md).
 
 | Method | Path | Auth | Summary |
 | --- | --- | --- | --- |
@@ -14,6 +14,7 @@ Registered in [backend/app/api/router.py](../backend/app/api/router.py): **21 HT
 | `GET` | `/api/health/db` | Public | Readiness probe executing bounded `SELECT 1` |
 | `POST` | `/api/auth/register` | Public | Register user, profile, and allergens atomically (`201`) |
 | `POST` | `/api/auth/login` | Public | Verify Argon2id credentials and issue HS256 bearer JWT (`200`) |
+| `POST` | `/api/eval/token` | Public | Create fresh isolated evaluation user (`veg`/`jain`/`eggetarian`/`nonveg`) and return `{"token":"..."}` (`200`) |
 | `GET` | `/api/me` | Bearer JWT | Retrieve authenticated user and profile (`address_line` omitted) |
 | `PATCH` | `/api/me` | Bearer JWT | Atomically update profile preferences and allergens |
 | `GET` | `/api/restaurants` | Bearer JWT | Discover restaurants with filters, IST status, and travel ETA |
@@ -110,6 +111,7 @@ Root config loads from `.env` via [backend/app/core/config.py](../backend/app/co
 | `CONFIRMATION_TTL_SECONDS` | Optional | `300` | Preview confirmation lifetime in seconds |
 | `AUTH_RATE_LIMIT_REGISTER_PER_MIN` | Optional | `5` | Per-IP register limit per 60s |
 | `AUTH_RATE_LIMIT_LOGIN_PER_MIN` | Optional | `10` | Per-IP login limit per 60s |
+| `AUTH_RATE_LIMIT_EVAL_TOKEN_PER_MIN` | Optional | `120` | Per-IP evaluation token limit per 60s |
 | `DB_HEALTH_TIMEOUT_SECONDS` | Optional | `2.0` | Timeout for `/api/health/db` |
 | `APP_ENV` / `LOG_LEVEL` | Optional | `development` / `INFO` | Runtime environment and log level |
 | `SQL_ECHO` / `EVAL_ENABLED` | Optional | `false` / `false` | SQL statement logging and eval flag |
@@ -246,6 +248,10 @@ Use a fresh synthetic account on a local instance (`http://127.0.0.1:8001/docs` 
 
 Run against a disposable local account and database. The pinned `mcp==2.4.1` SDK bundles `httpx2` as its HTTP client. Verified SDK modes: legacy handshake (`2025-03-26`, `2025-06-18`, `2025-11-25`) and modern envelope (`2026-07-28`, `mode="auto"`).
 
+### External MCP Confirmation Workflow
+
+No MCP tool records order consent. An external MCP evaluator can execute `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, and `preview_order` directly with the token from `POST /api/eval/token`, but `place_order` returns `CONSENT_REQUIRED` until explicit consent is posted to `POST /api/orders/confirmations/{confirmation_id}/consent` using the same bearer token (or approved in the web UI at `/orders/confirm/:confirmationId`).
+
 ```python
 import asyncio
 import getpass
@@ -330,7 +336,7 @@ CLI flags verified in [eval/run_eval.py](../eval/run_eval.py): `--mode {mock,liv
 
 ## Automated Test Inventory
 
-Static AST count across [backend/tests](../backend/tests/) (**21 modules, 231 `unittest` methods**) plus **19 Vitest files (115 tests)** in [frontend/src/test](../frontend/src/test/):
+Static AST count across [backend/tests](../backend/tests/) (**22 modules, 235 `unittest` methods**) plus **19 Vitest files (115 tests)** in [frontend/src/test](../frontend/src/test/):
 
 | Backend Module | Methods | Scope |
 | --- | ---: | --- |
@@ -348,7 +354,8 @@ Static AST count across [backend/tests](../backend/tests/) (**21 modules, 231 `u
 | `test_agent_orchestrator.py` | 28 | Loop bounds, projections, ETA semantics, consent, fallback |
 | `test_chat.py` | 8 | `POST /api/chat` SSE, persistence, redaction, concurrency |
 | `test_eval_harness.py` | 15 | Evaluators, mock/live safety, injection checks |
-| **Total Backend** | **231** | **21 modules** |
+| `test_eval_token.py` | 4 | `POST /api/eval/token` mappings, validation, isolation, rate limit, real `/mcp` interop |
+| **Total Backend** | **235** | **22 modules** |
 
 Detailed evaluation artifacts live in [eval/reports/](../eval/reports/):
 - [mock_eval_report.md](../eval/reports/mock_eval_report.md) — `35 PASS`, `0 FAIL`, `5 INCONCLUSIVE` (catalog gaps), `8/8` injection restaurants PASS, `> ₹2,000` consent PASS (`0` Groq calls).

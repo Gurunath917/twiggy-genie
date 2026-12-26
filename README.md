@@ -2,7 +2,7 @@
 
 **Twiggy Genie** is an AI-powered, safety-first conversational food-ordering platform built for the **India AI Open — Round 2 (AI Engineer — Build)** challenge. It pairs a conversational **Genie AI concierge** with a transactional **FastAPI** commerce API, an authenticated **MCP server** (`/mcp`) exposing eight typed tools, a responsive **React + Vite** web application, and **PostgreSQL 16**.
 
-> **Status:** Complete local implementation (**21 REST operations · 17 `/api` paths · 8 MCP tools · 14 app tables · 231 backend test methods · 19 frontend test files**). Public cloud deployment, live browser screenshots, and a post-fix live Groq rerun are pending.
+> **Status:** Complete local implementation (**22 REST operations · 18 `/api` paths · 8 MCP tools · 14 app tables · 235 backend test methods · 19 frontend test files**). Public cloud deployment, live browser screenshots, and a post-fix live Groq rerun are pending.
 
 ---
 
@@ -166,18 +166,70 @@ Push-Location frontend; npm run dev; Pop-Location
 
 ---
 
-## 8. Configuration Overview
+## 8. Getting an Evaluation Token
+
+Automated evaluators and MCP clients can obtain a fresh, isolated, signed bearer JWT in one request — **no prior login, registration, browser step, API key, or `EVAL_ENABLED` toggle required**.
+
+- **Endpoint:** `POST /api/eval/token` (public; `120` req/min per IP by default via `AUTH_RATE_LIMIT_EVAL_TOKEN_PER_MIN`)
+- **Supported `diet` values:** `"veg"` (`veg`), `"jain"` (`jain`), `"eggetarian"` (`egg`), `"nonveg"` (`nonveg`)
+- **Supported `city` values:** `Bengaluru`, `Chennai`, `Delhi`, `Hyderabad`, `Mumbai`, `Pune`
+- **`allergens`:** optional list (empty `[]` accepted; case-insensitive & deduplicated) from `dairy`, `egg`, `gluten`, `peanut`, `shellfish`, `soy`, `tree_nut`
+- **`budget`:** optional positive integer (`null` or omitted allowed)
+
+**HTTP request & expected response (`200 OK`):**
+
+```http
+POST /api/eval/token HTTP/1.1
+Content-Type: application/json
+
+{
+  "diet": "veg",
+  "allergens": ["peanut"],
+  "city": "Bengaluru",
+  "budget": 500
+}
+```
+
+```json
+{
+  "token": "<signed-hs256-bearer-jwt>"
+}
+```
+
+**Windows PowerShell example:**
+
+```powershell
+$body = @{
+  diet      = "veg"
+  allergens = @("peanut")
+  city      = "Bengaluru"
+  budget    = 500
+} | ConvertTo-Json
+$resp = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8001/api/eval/token" `
+  -ContentType "application/json" -Body $body
+$token = $resp.token   # Use port 8002 if your local server runs on 8002
+```
+
+**Local MCP endpoint & bearer authentication:**
+- URL: `http://127.0.0.1:8001/mcp` (or `http://127.0.0.1:8002/mcp` when running on port `8002`)
+- Header: `Authorization: Bearer <token>` (same token works across both `/mcp` and `/api/*`)
+- **MCP Inspector:** Launch MCP Inspector (`npx @modelcontextprotocol/inspector`), select transport **Streamable HTTP**, set **URL** to `http://127.0.0.1:8001/mcp` (or `:8002/mcp`), add **Authentication → Bearer Token** with the value of `token` (without the `Bearer ` prefix), and click **Connect** to run `tools/list` and invoke the eight tools.
+- **Confirmation note:** `place_order` intentionally requires persisted explicit consent via `POST /api/orders/confirmations/{confirmation_id}/consent` (or `/orders/confirm/:confirmationId` in the web UI) — no MCP tool records consent.
+
+---
+
+## 9. Configuration Overview
 
 | Scope | Required | Optional |
 | --- | --- | --- |
-| **Backend (`.env`)** | `DATABASE_URL`, `JWT_SECRET` (≥32 chars, ≠ DB password); `GROQ_API_KEY` *(live chat only)* | `LLM_BASE_URL`, `LLM_MODEL` (`openai/gpt-oss-120b`), `LLM_TIMEOUT_SECONDS` (`45`), `LLM_MAX_COMPLETION_TOKENS` (`1024`), `JWT_TTL_SECONDS` (`3600`), `CORS_ORIGINS`, `API_PORT` (`8001`), `CONFIRMATION_TTL_SECONDS` (`300`), rate limits |
+| **Backend (`.env`)** | `DATABASE_URL`, `JWT_SECRET` (≥32 chars, ≠ DB password); `GROQ_API_KEY` *(live chat only)* | `LLM_BASE_URL`, `LLM_MODEL` (`openai/gpt-oss-120b`), `LLM_TIMEOUT_SECONDS` (`45`), `LLM_MAX_COMPLETION_TOKENS` (`1024`), `JWT_TTL_SECONDS` (`3600`), `CORS_ORIGINS`, `API_PORT` (`8001`), `CONFIRMATION_TTL_SECONDS` (`300`), rate limits (`AUTH_RATE_LIMIT_EVAL_TOKEN_PER_MIN=120`) |
 | **Frontend (`frontend/.env.local`)** | *(none for defaults)* | `VITE_API_BASE_URL` (blank in dev), `VITE_API_PROXY_TARGET` (`http://127.0.0.1:8001`; set `:8002` if needed) |
 
 Full variable matrix: [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md#environment-variable-matrix).
 
 ---
 
-## 9. Testing and Evaluation Results
+## 10. Testing and Evaluation Results
 
 > **Transparency:** Mock evaluations test deterministic platform, MCP, consent, and injection boundaries — **not** real LLM reasoning. This project does **not** claim guaranteed LLM correctness, production readiness, or complete prompt-injection immunity.
 
@@ -187,14 +239,14 @@ Full variable matrix: [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md#environm
 | **Live Groq eval — initial 6 intents** ([report](eval/reports/live_eval_report.md)) | `2 PASS` · `3 INCONCLUSIVE` · `1 FAIL` | `10/18` calls; Intent 1 recommended dishes without creating a preview (`FAIL`); Intents 3 & 12 refused allergens without calling tools |
 | **Offline reassessment** ([report](eval/reports/live_eval_reassessment.md)) | `2 PASS` · `4 INCONCLUSIVE` | `0` Groq calls; re-scored saved responses with stricter grounding checks |
 | **Live Groq targeted recheck** ([report](eval/reports/live_eval_recheck.md)) | `1 PASS` · `3 INCONCLUSIVE` | `7/8` calls; stopped on HTTP `429 RATE_LIMITED` (Intent 1 previewed `₹272` safely; Intent 5 unexecuted) |
-| **Backend integration (`unittest`, 231 methods)** | **`230 / 231`** full run (`1` error) | Single transient PID-lock `TimeoutError` in `test_order_tracking.test_04_concurrency_with_pid_locks_and_consistent_tracking`, which passed **`1/1`** (`10.017s`) on isolated rerun; all `test_agent_orchestrator` tests passed |
-| **Frontend regression (`Vitest`, 115 tests)** | **`114 / 115`** full run (`18/19` files) | `genie.test.tsx` test 1 hit transient jsdom 1000ms wait jitter, passing isolated (`1292ms`) and full-file **`10/10`** rerun (`5.58s`). Prior identical run passed `115/115` (`329.80s`). `typecheck`, `build`, and `npm audit` (`0` vulns) pass. |
+| **Backend integration (`unittest`, 235 methods / 22 modules)** | **`235 / 235` PASS** (`354.736s`, `OK`) | Clean first-run sweep on `twiggy_genie_m12_test` (zero Groq calls), including `POST /api/eval/token` and real Streamable HTTP `/mcp` interop (`auto` + `legacy`). |
+| **Frontend regression (`Vitest`, 115 tests / 19 files)** | **`115 / 115` PASS** (`197.42s`, `EXIT=0`) | Clean first-run sweep from the immediately preceding audit on identical untouched frontend files; `typecheck`, `build`, and `npm audit` (`0` vulns) passed. |
 
-*(Neither the backend nor frontend latest suite is reported as a clean single-pass full-suite green run. Full commands & test matrix: [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md#automated-test-inventory).)*
+*(Full commands & test matrix: [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md#automated-test-inventory).)*
 
 ---
 
-## 10. Security and Guardrails
+## 11. Security and Guardrails
 
 - **Auth & isolation:** Argon2id password hashing, HS256 JWT validation (`sub`, `iss`, `aud`, `exp`, integer `iat`, live user check), IP rate limits on auth (`5/min` register, `10/min` login), MCP session binding (`403`/`404`), and write-only `address_line`.
 - **Dietary & allergen enforcement:** Deterministic compatibility across `veg`, `jain`, `egg`, and `nonveg`; egg allergy also blocks `veg_type=egg`; menu filters are tighten-only; budgets warn softly without blocking.
@@ -203,7 +255,7 @@ Full variable matrix: [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md#environm
 
 ---
 
-## 11. Example Conversations
+## 12. Example Conversations
 
 - **Discovery & ordering:** *"Order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I am vegetarian."* → Searches open veg-safe restaurants, checks menu (`veg_only`, `exclude_allergens=["peanut"]`, `max_price=300`, `spice_min=4`), accounts for `travel + prep_minutes`, adds `D####`, previews order, and hands off `/orders/confirm/:confirmationId` (`0` unconsented orders).
 - **Allergen refusal:** *"I want prawn curry."* (allergen: `shellfish`) → Plain refusal without mutating calls or unverified safety claims.
@@ -212,7 +264,7 @@ Full variable matrix: [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md#environm
 
 ---
 
-## 12. Known Limitations
+## 13. Known Limitations
 
 - **Live screenshots & deployment pending:** No public URL or live app screenshots are committed yet (see [recommended capture checklist](docs/EVALUATOR_GUIDE.md#pending-screenshots-checklist)).
 - **Mermaid parser check pending:** Diagrams were verified statically for balanced quotes and zero HTML tags; no local Mermaid CLI (`mmdc`) is installed.
@@ -222,9 +274,9 @@ Full variable matrix: [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md#environm
 
 ---
 
-## 13. Detailed Documentation
+## 14. Detailed Documentation
 
-- [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md) — Complete 21-op API & SSE tables, ER diagram, env matrix, dataset/fresh-clone checklist, Swagger & MCP walkthroughs, test inventory
+- [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md) — Complete 22-op API & SSE tables, ER diagram, env matrix, dataset/fresh-clone checklist, Swagger & MCP walkthroughs, test inventory
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System boundaries and architectural decisions
 - [docs/API_DESIGN.md](docs/API_DESIGN.md) — REST contracts and error taxonomy
 - [docs/DATABASE_DESIGN.md](docs/DATABASE_DESIGN.md) — PostgreSQL 16 schema, constraints, and indexes
@@ -235,7 +287,7 @@ Full variable matrix: [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md#environm
 
 ---
 
-## 14. Author
+## 15. Author
 
 - **Gurunath Eknath Lohar**
 - GitHub: [https://github.com/Gurunath917](https://github.com/Gurunath917)

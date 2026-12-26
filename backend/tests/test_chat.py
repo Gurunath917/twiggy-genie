@@ -255,8 +255,8 @@ class TestChatAPI(unittest.IsolatedAsyncioTestCase):
     async def test_openapi_inventory_auth_and_request_validation(self):
         paths = self.app.openapi()["paths"]
         ops = [op for item in paths.values() for op in item.values()]
-        self.assertEqual(len(paths), 17)
-        self.assertEqual(len(ops), 21)
+        self.assertEqual(len(paths), 18)
+        self.assertEqual(len(ops), 22)
         self.assertEqual(sum(bool(op.get("security")) for op in ops), 17)
         self.assertNotIn("/mcp", paths)
 

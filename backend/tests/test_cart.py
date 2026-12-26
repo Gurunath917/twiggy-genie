@@ -1073,7 +1073,7 @@ class TestCartRestEndpoints(unittest.TestCase):
 
         schema = self.app.openapi()
         paths = schema["paths"]
-        self.assertEqual(len(paths), 17)
+        self.assertEqual(len(paths), 18)
         ops = sorted(
             f"{m.upper()} {p}"
             for p, item in paths.items()
@@ -1100,6 +1100,7 @@ class TestCartRestEndpoints(unittest.TestCase):
                 "POST /api/auth/register",
                 "POST /api/cart/items",
                 "POST /api/chat",
+                "POST /api/eval/token",
                 "POST /api/orders",
                 "POST /api/orders/confirmations/{confirmation_id}/consent",
                 "POST /api/orders/preview",
