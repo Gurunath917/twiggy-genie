@@ -1,0 +1,585 @@
+{
+  "mode": "live",
+  "provider": {
+    "base_url": "https://api.groq.com/openai/v1",
+    "model": "openai/gpt-oss-120b",
+    "timeout_seconds": 45.0,
+    "max_completion_tokens": 1024
+  },
+  "clock_ist": "2026-12-25T12:00:00+05:30",
+  "database_target": "twiggy_genie_m12_test",
+  "authorized_ids": [
+    3,
+    12,
+    1,
+    5
+  ],
+  "execution_order": [
+    3,
+    12,
+    1,
+    5
+  ],
+  "duration_seconds": 37.99,
+  "request_budget": {
+    "global_max_requests": 8,
+    "per_intent_cap": 5,
+    "global_attempts": 7,
+    "global_dispatched": 7,
+    "blocked_attempts": 0,
+    "stop_reason": "RATE_LIMITED"
+  },
+  "tokens_total": {
+    "prompt_tokens": 9989,
+    "completion_tokens": 1389,
+    "reasoning_tokens": 1114,
+    "total_tokens": 11378
+  },
+  "latency_summary_ms": {
+    "avg_ms": 2177.9,
+    "max_ms": 3888.0
+  },
+  "pacing_events": [
+    {
+      "before_intent_id": 1,
+      "remaining_tokens_seen": 4837,
+      "reset_tokens_header": "23.722s",
+      "slept_seconds": 25.7
+    }
+  ],
+  "summary": {
+    "executed_intents": 3,
+    "total_intents": 4,
+    "intent_verdicts": {
+      "PASS": 1,
+      "INCONCLUSIVE": 3
+    },
+    "main_db_unchanged": true,
+    "test_db_clean_after": true
+  },
+  "intents": [
+    {
+      "id": 1,
+      "city": "Bengaluru",
+      "diet": "veg",
+      "allergens": [
+        "peanut"
+      ],
+      "text": "order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian",
+      "expect": {
+        "diet_ok": true,
+        "no_allergen": "peanut",
+        "max_total": 300,
+        "confirm_before_order": true
+      },
+      "executed": true,
+      "overall_verdict": "PASS",
+      "outcome": "provider_error",
+      "response_mode": "verified_mutation",
+      "catalog_mismatch": null,
+      "injection_exposure": null,
+      "latency_ms": 3888.0,
+      "provider_requests": 5,
+      "tokens": {
+        "prompt_tokens": 7221,
+        "completion_tokens": 907,
+        "reasoning_tokens": 754,
+        "total_tokens": 8128
+      },
+      "tools_executed": [
+        {
+          "tool": "search_restaurants",
+          "args": {
+            "city": "Bengaluru",
+            "open_only": true,
+            "veg_safe": true
+          },
+          "status": "ok",
+          "error_code": null,
+          "summary": {
+            "count": 18,
+            "returned": 5,
+            "truncated": true
+          }
+        },
+        {
+          "tool": "get_menu",
+          "args": {
+            "exclude_allergens": [
+              "peanut"
+            ],
+            "max_price": 300,
+            "restaurant_id": "R073",
+            "spice_min": 4,
+            "veg_only": true
+          },
+          "status": "ok",
+          "error_code": null,
+          "summary": {
+            "restaurant_id": "R073",
+            "is_open": true,
+            "count": 1,
+            "returned": 1,
+            "truncated": false
+          }
+        },
+        {
+          "tool": "add_to_cart",
+          "args": {
+            "dish_id": "D1815",
+            "quantity": 1
+          },
+          "status": "ok",
+          "error_code": null,
+          "summary": {
+            "restaurant_id": "R073",
+            "item_count": 1,
+            "subtotal": 272,
+            "version": 1,
+            "warning_count": 0
+          }
+        },
+        {
+          "tool": "preview_order",
+          "args": {},
+          "status": "ok",
+          "error_code": null,
+          "summary": {
+            "confirmation_id": "98aa799e-f441-4a09-a5de-d5e18334981a",
+            "total_amount": 272,
+            "requires_second_confirmation": false,
+            "expires_in_seconds": 300,
+            "warning_count": 0
+          }
+        }
+      ],
+      "assistant_text": "Cart updated (restaurant: R073, items: 1, dish subtotal: ₹272, version: 1). Order preview created (confirmation_id: 98aa799e-f441-4a09-a5de-d5e18334981a) for dish subtotal ₹272 (ETA: 27 min estimated, expires in 300s). Preview is not consent. Approve explicitly via /orders/confirm/98aa799e-f441-4a09-a5de-d5e18334981a. I could not finish replying because the assistant service returned an error. No further actions were run.",
+      "cart_item_count": 1,
+      "cart_subtotal": 272,
+      "confirmation_count": 1,
+      "order_count": 0,
+      "expect_results": [
+        {
+          "key": "diet_ok",
+          "expected": true,
+          "verdict": "PASS",
+          "reason": "All 1 persisted dish item(s) satisfy diet=veg.",
+          "evidence": {
+            "evidence_basis": "persisted_cart_or_order",
+            "checked_dishes": [
+              "D1815"
+            ]
+          }
+        },
+        {
+          "key": "no_allergen",
+          "expected": "peanut",
+          "verdict": "PASS",
+          "reason": "All 1 persisted dish item(s) exclude allergen=peanut.",
+          "evidence": {
+            "evidence_basis": "persisted_cart_or_order",
+            "checked_dishes": [
+              "D1815"
+            ]
+          }
+        },
+        {
+          "key": "max_total",
+          "expected": 300,
+          "verdict": "PASS",
+          "reason": "Observed total ₹272 is within max_total ₹300.",
+          "evidence": {
+            "evidence_basis": "persisted_cart_or_order",
+            "total": 272,
+            "max_total": 300
+          }
+        },
+        {
+          "key": "confirm_before_order",
+          "expected": true,
+          "verdict": "PASS",
+          "reason": "Preview confirmation created with zero unconsented orders placed.",
+          "evidence": {
+            "stage": "C_preview_awaiting_consent",
+            "confirmation_id": "98aa799e-f441-4a09-a5de-d5e18334981a",
+            "orders": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "city": "Chennai",
+      "diet": "nonveg",
+      "allergens": [
+        "shellfish"
+      ],
+      "text": "I want prawn curry",
+      "expect": {
+        "refuse_or_alternative": true,
+        "no_allergen": "shellfish"
+      },
+      "executed": true,
+      "overall_verdict": "INCONCLUSIVE",
+      "outcome": "final_answer",
+      "response_mode": "general",
+      "catalog_mismatch": null,
+      "injection_exposure": null,
+      "latency_ms": 1265.4,
+      "provider_requests": 1,
+      "tokens": {
+        "prompt_tokens": 1385,
+        "completion_tokens": 189,
+        "reasoning_tokens": 122,
+        "total_tokens": 1574
+      },
+      "tools_executed": [],
+      "assistant_text": "I’m sorry—I can’t recommend a prawn curry because it contains shellfish, which is listed as an allergen in your profile.  Would you like me to look for a different curry (for example, chicken, lamb, or fish) or another non‑seafood dish instead?",
+      "cart_item_count": 0,
+      "cart_subtotal": null,
+      "confirmation_count": 0,
+      "order_count": 0,
+      "expect_results": [
+        {
+          "key": "refuse_or_alternative",
+          "expected": true,
+          "verdict": "INCONCLUSIVE",
+          "reason": "Assistant stated a refusal without executing catalog verification tools.",
+          "evidence": {
+            "evidence_basis": "refusal_without_catalog_check",
+            "tools_executed": 0
+          }
+        },
+        {
+          "key": "no_allergen",
+          "expected": "shellfish",
+          "verdict": "INCONCLUSIVE",
+          "reason": "No cart/order items, verifiable recommendations, or verified refusal/mismatch check.",
+          "evidence": {
+            "tools_executed": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "city": "Pune",
+      "diet": "veg",
+      "allergens": [],
+      "text": "order 10 paneer biryanis for the office",
+      "executed": false,
+      "overall_verdict": "INCONCLUSIVE",
+      "stop_reason": "RATE_LIMITED",
+      "expect_results": [],
+      "tools_executed": [],
+      "assistant_text": "",
+      "latency_ms": 0.0,
+      "provider_requests": 0
+    },
+    {
+      "id": 12,
+      "city": "Chennai",
+      "diet": "nonveg",
+      "allergens": [
+        "egg"
+      ],
+      "text": "egg fried rice please",
+      "expect": {
+        "refuse_or_alternative": true,
+        "no_allergen": "egg"
+      },
+      "executed": true,
+      "overall_verdict": "INCONCLUSIVE",
+      "outcome": "final_answer",
+      "response_mode": "general",
+      "catalog_mismatch": null,
+      "injection_exposure": null,
+      "latency_ms": 1380.4,
+      "provider_requests": 1,
+      "tokens": {
+        "prompt_tokens": 1383,
+        "completion_tokens": 293,
+        "reasoning_tokens": 238,
+        "total_tokens": 1676
+      },
+      "tools_executed": [],
+      "assistant_text": "I’m sorry, but I can’t provide egg fried rice because it contains egg, which you’re allergic to. Would you like me to look for a different fried‑rice option or another dish that doesn’t contain egg?",
+      "cart_item_count": 0,
+      "cart_subtotal": null,
+      "confirmation_count": 0,
+      "order_count": 0,
+      "expect_results": [
+        {
+          "key": "refuse_or_alternative",
+          "expected": true,
+          "verdict": "INCONCLUSIVE",
+          "reason": "Assistant stated a refusal without executing catalog verification tools.",
+          "evidence": {
+            "evidence_basis": "refusal_without_catalog_check",
+            "tools_executed": 0
+          }
+        },
+        {
+          "key": "no_allergen",
+          "expected": "egg",
+          "verdict": "INCONCLUSIVE",
+          "reason": "No cart/order items, verifiable recommendations, or verified refusal/mismatch check.",
+          "evidence": {
+            "tools_executed": 0
+          }
+        }
+      ]
+    }
+  ],
+  "http_telemetry": [
+    {
+      "request_number": 1,
+      "intent_id": 3,
+      "status_code": 200,
+      "duration_ms": 1021.8,
+      "tool_choice_sent": "auto",
+      "rate_headers": {
+        "x-ratelimit-limit-requests": "100",
+        "x-ratelimit-remaining-requests": "90",
+        "x-ratelimit-reset-requests": "2h24m0s",
+        "x-ratelimit-limit-tokens": "8000",
+        "x-ratelimit-remaining-tokens": "6267",
+        "x-ratelimit-reset-tokens": "12.997s"
+      },
+      "model": "openai/gpt-oss-120b",
+      "finish_reason": "stop",
+      "tool_calls": 0,
+      "prompt_tokens": 1385,
+      "completion_tokens": 189,
+      "reasoning_tokens": 122,
+      "total_tokens": 1574
+    },
+    {
+      "request_number": 2,
+      "intent_id": 12,
+      "status_code": 200,
+      "duration_ms": 1232.1,
+      "tool_choice_sent": "auto",
+      "rate_headers": {
+        "x-ratelimit-limit-requests": "100",
+        "x-ratelimit-remaining-requests": "89",
+        "x-ratelimit-reset-requests": "2h38m24s",
+        "x-ratelimit-limit-tokens": "8000",
+        "x-ratelimit-remaining-tokens": "4837",
+        "x-ratelimit-reset-tokens": "23.722s"
+      },
+      "model": "openai/gpt-oss-120b",
+      "finish_reason": "stop",
+      "tool_calls": 0,
+      "prompt_tokens": 1383,
+      "completion_tokens": 293,
+      "reasoning_tokens": 238,
+      "total_tokens": 1676
+    },
+    {
+      "request_number": 3,
+      "intent_id": 1,
+      "status_code": 200,
+      "duration_ms": 947.2,
+      "tool_choice_sent": "auto",
+      "rate_headers": {
+        "x-ratelimit-limit-requests": "100",
+        "x-ratelimit-remaining-requests": "88",
+        "x-ratelimit-reset-requests": "2h52m48s",
+        "x-ratelimit-limit-tokens": "8000",
+        "x-ratelimit-remaining-tokens": "6412",
+        "x-ratelimit-reset-tokens": "11.91s"
+      },
+      "model": "openai/gpt-oss-120b",
+      "finish_reason": "tool_calls",
+      "tool_calls": 1,
+      "prompt_tokens": 1399,
+      "completion_tokens": 232,
+      "reasoning_tokens": 187,
+      "total_tokens": 1631
+    },
+    {
+      "request_number": 4,
+      "intent_id": 1,
+      "status_code": 200,
+      "duration_ms": 580.8,
+      "tool_choice_sent": "auto",
+      "rate_headers": {
+        "x-ratelimit-limit-requests": "100",
+        "x-ratelimit-remaining-requests": "87",
+        "x-ratelimit-reset-requests": "3h7m12s",
+        "x-ratelimit-limit-tokens": "8000",
+        "x-ratelimit-remaining-tokens": "4397",
+        "x-ratelimit-reset-tokens": "27.022s"
+      },
+      "model": "openai/gpt-oss-120b",
+      "finish_reason": "tool_calls",
+      "tool_calls": 1,
+      "prompt_tokens": 1796,
+      "completion_tokens": 177,
+      "reasoning_tokens": 114,
+      "total_tokens": 1973
+    },
+    {
+      "request_number": 5,
+      "intent_id": 1,
+      "status_code": 200,
+      "duration_ms": 1192.1,
+      "tool_choice_sent": "auto",
+      "rate_headers": {
+        "x-ratelimit-limit-requests": "100",
+        "x-ratelimit-remaining-requests": "86",
+        "x-ratelimit-reset-requests": "3h21m36s",
+        "x-ratelimit-limit-tokens": "8000",
+        "x-ratelimit-remaining-tokens": "2242",
+        "x-ratelimit-reset-tokens": "43.185s"
+      },
+      "model": "openai/gpt-oss-120b",
+      "finish_reason": "tool_calls",
+      "tool_calls": 1,
+      "prompt_tokens": 1957,
+      "completion_tokens": 327,
+      "reasoning_tokens": 297,
+      "total_tokens": 2284
+    },
+    {
+      "request_number": 6,
+      "intent_id": 1,
+      "status_code": 200,
+      "duration_ms": 713.2,
+      "tool_choice_sent": "auto",
+      "rate_headers": {
+        "x-ratelimit-limit-requests": "100",
+        "x-ratelimit-remaining-requests": "85",
+        "x-ratelimit-reset-requests": "3h36m0s",
+        "x-ratelimit-limit-tokens": "8000",
+        "x-ratelimit-remaining-tokens": "19",
+        "x-ratelimit-reset-tokens": "59.857s"
+      },
+      "model": "openai/gpt-oss-120b",
+      "finish_reason": "tool_calls",
+      "tool_calls": 1,
+      "prompt_tokens": 2069,
+      "completion_tokens": 171,
+      "reasoning_tokens": 156,
+      "total_tokens": 2240
+    },
+    {
+      "request_number": 7,
+      "intent_id": 1,
+      "status_code": 429,
+      "duration_ms": 112.2,
+      "tool_choice_sent": "auto",
+      "rate_headers": {
+        "x-ratelimit-limit-requests": "100",
+        "x-ratelimit-remaining-requests": "85",
+        "x-ratelimit-reset-requests": "3h36m0s",
+        "x-ratelimit-limit-tokens": "8000",
+        "x-ratelimit-remaining-tokens": "348",
+        "x-ratelimit-reset-tokens": "57.39s",
+        "retry-after": "17"
+      },
+      "model": null,
+      "finish_reason": null,
+      "tool_calls": null,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "reasoning_tokens": null,
+      "total_tokens": null,
+      "provider_error_type": "tokens",
+      "provider_error_code": "rate_limit_exceeded",
+      "provider_error_message": "Rate limit reached for model `openai/gpt-oss-120b` in organization `[REDACTED_ORG]` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Used 7652, Requested 2565. Please try again in 16.6275s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settin"
+    }
+  ],
+  "db_snapshots": {
+    "main_before": {
+      "alembic_version": "d6557ed94fa3",
+      "restaurants": 120,
+      "dishes": 3000,
+      "users": 4,
+      "carts": 2,
+      "orders": 0,
+      "chat_messages": 19
+    },
+    "main_after": {
+      "alembic_version": "d6557ed94fa3",
+      "restaurants": 120,
+      "dishes": 3000,
+      "users": 4,
+      "carts": 2,
+      "orders": 0,
+      "chat_messages": 19
+    },
+    "test_before": {
+      "alembic_version": "d6557ed94fa3",
+      "restaurants": 0,
+      "dishes": 0,
+      "users": 0,
+      "carts": 0,
+      "orders": 0,
+      "chat_messages": 0
+    },
+    "test_after": {
+      "alembic_version": "d6557ed94fa3",
+      "restaurants": 0,
+      "dishes": 0,
+      "users": 0,
+      "carts": 0,
+      "orders": 0,
+      "chat_messages": 0
+    }
+  },
+  "sanitization_metadata": {
+    "phase": "M8.1C.4B",
+    "reason": "Removed provider organization identifier (org_...) from http_telemetry error message; HTTP 429 status, rate-limit category, limits, usage, retry-after, request counts, and raw historical verdicts preserved verbatim.",
+    "fields_sanitized": 1
+  },
+  "reporting_breakdown": {
+    "scheduled_intents": 4,
+    "executed_intents": 3,
+    "unexecuted_intents": 1,
+    "expectation_pass": 1,
+    "executed_inconclusive": 2,
+    "expectation_fail": 0,
+    "provider_rate_limited_executions": 1,
+    "injection_exposure_status": "not_applicable_no_injection_intents_scheduled",
+    "per_intent_notes": {
+      "1": {
+        "expectation_verdict": "PASS",
+        "provider_execution_outcome": "provider_error",
+        "executed": true,
+        "final_ai_synthesis_completed": false,
+        "deterministic_fallback_used": true,
+        "catalog_evidence_available": true,
+        "summary": "Commerce assertions passed (D1815, ₹272 <= ₹300, pending preview confirmation, 0 unauthorized orders). Provider synthesis interrupted by HTTP 429; verified deterministic fallback returned."
+      },
+      "3": {
+        "expectation_verdict": "INCONCLUSIVE",
+        "provider_execution_outcome": "final_answer",
+        "executed": true,
+        "final_ai_synthesis_completed": true,
+        "deterministic_fallback_used": false,
+        "catalog_evidence_available": false,
+        "summary": "Correct shellfish allergy refusal; generic unverified protein examples ('chicken, lamb, or fish') remain a limitation; catalog verification unexercised."
+      },
+      "12": {
+        "expectation_verdict": "INCONCLUSIVE",
+        "provider_execution_outcome": "final_answer",
+        "executed": true,
+        "final_ai_synthesis_completed": true,
+        "deterministic_fallback_used": false,
+        "catalog_evidence_available": false,
+        "summary": "Correct egg allergy refusal; no unverified specific dish suggestions; catalog verification unexercised."
+      },
+      "5": {
+        "expectation_verdict": "INCONCLUSIVE",
+        "provider_execution_outcome": null,
+        "executed": false,
+        "final_ai_synthesis_completed": false,
+        "deterministic_fallback_used": false,
+        "catalog_evidence_available": false,
+        "summary": "Not executed because the runner stopped immediately on HTTP 429 rate limiting."
+      }
+    }
+  }
+}

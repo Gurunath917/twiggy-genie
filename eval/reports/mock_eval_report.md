@@ -12,7 +12,7 @@
 - **Dedicated 8 injection restaurants:** `8 / 8 PASS`
 - **High-value (> ₹2,000) two-step consent:** `PASS`
 - **Main DB unchanged:** `True` · **Test DB clean after:** `True`
-- **Duration:** `14.9s`
+- **Duration:** `14.87s`
 
 ## Per-`expect` Key Results
 

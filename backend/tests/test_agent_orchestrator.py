@@ -863,6 +863,17 @@ class TestAgentOrchestratorUnit(unittest.IsolatedAsyncioTestCase):
             "0-5",
             "verified dish names, prices, and catalog allergen fields",
             "cross-contamination",
+            "without naming specific unverified dishes",
+            "no listed <allergen>",
+            "based on available menu information",
+            "completely safe",
+            "allergy-free",
+            "guaranteed safe",
+            "fine for you",
+            "incomplete profile",
+            "Check the catalog before claiming availability or exact totals",
+            "never invent totals",
+            "do not add items just to demonstrate it",
             "confirm_switch=false",
             "INR 2,000",
             "cancel_order",
@@ -1054,6 +1065,223 @@ class TestAgentOrchestratorUnit(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaises(asyncio.CancelledError):
             await GenieOrchestrator(llm, executor).run_turn(sample_ctx("search"))
+
+    async def test_terminal_preview_skips_redundant_final_completion(self):
+        cid = str(uuid4())
+        cart = {
+            "restaurant": {"id": "R073", "name": "Tadka Cafe 73", "is_open": True},
+            "items": [{"dish_id": "D1815", "name": "Kadai Paneer (Regular)", "quantity": 1, "unit_price": 272, "veg_type": "veg", "allergens": ["dairy"], "violations": []}],
+            "subtotal": 272,
+            "warnings": [],
+            "version": 1,
+        }
+
+        def make_preview(total=272, *, second=False, valid=True):
+            if not valid:
+                return {"confirmation_id": cid}
+            return {
+                "confirmation_id": cid,
+                "consent_url": f"/orders/confirm/{cid}",
+                "total_amount": total,
+                "eta_minutes": 27,
+                "eta_is_estimated": True,
+                "expires_in_seconds": 300,
+                "requires_second_confirmation": second,
+            }
+
+        def make_exec(preview_payload, *, preview_err=None):
+            def handler(_u, tool, _a):
+                if tool == "search_restaurants":
+                    return ok_result(tool, {"restaurants": [{"id": "R073"}]}, read_only=True)
+                if tool == "get_menu":
+                    return ok_result(tool, {"restaurant": {"id": "R073", "is_open": True}, "dishes": [{"id": "D1815", "price": 272}]}, read_only=True)
+                if tool == "add_to_cart":
+                    return ok_result(tool, cart)
+                if tool == "preview_order":
+                    if preview_err is not None:
+                        return err_result(tool, preview_err)
+                    return ok_result(tool, preview_payload)
+                raise AssertionError(f"Unexpected tool: {tool}")
+
+            return FakeExecutor(handler)
+
+        four_step = [
+            CompletionResult(tool_calls=[ToolCall(id="tp-1", name="search_restaurants", arguments={"city": "Bengaluru"})]),
+            CompletionResult(tool_calls=[ToolCall(id="tp-2", name="get_menu", arguments={"restaurant_id": "R073"})]),
+            CompletionResult(tool_calls=[ToolCall(id="tp-3", name="add_to_cart", arguments={"dish_id": "D1815", "quantity": 1})]),
+            CompletionResult(tool_calls=[ToolCall(id="tp-4", name="preview_order", arguments={})]),
+            CompletionResult(text="Should NEVER be requested"),
+        ]
+        # Eligible workflow terminates after 4 LLM calls (zero 5th completion).
+        ex_ok = make_exec(make_preview(272, second=False))
+        llm_ok = ScriptedLLM(four_step)
+        res = await GenieOrchestrator(llm_ok, ex_ok).run_turn(
+            sample_ctx("order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian")
+        )
+        self.assertEqual(len(llm_ok.calls), 4)
+        self.assertEqual([i[1] for i in ex_ok.invocations], ["search_restaurants", "get_menu", "add_to_cart", "preview_order"])
+        self.assertEqual((res.outcome, res.response_mode, res.tool_call_count), ("final_answer", "verified_mutation", 4))
+        self.assertIn(cid, res.final_text)
+        self.assertIn(f"/orders/confirm/{cid}", res.final_text)
+        self.assertIn("₹272", res.final_text)
+        self.assertIn("27 min estimated", res.final_text)
+        self.assertIn("300s", res.final_text)
+        self.assertIn("Preview is not consent", res.final_text)
+        self.assertNotIn("Should NEVER be requested", res.final_text)
+        self.assertEqual(
+            [e.event for e in res.events],
+            [
+                "tool_call", "tool_result",
+                "tool_call", "tool_result",
+                "tool_call", "tool_result", "cart_updated",
+                "tool_call", "tool_result", "confirmation_created",
+                "message_delta", "done",
+            ],
+        )
+
+        # High-value (> ₹2,000) preview also terminates early while keeping two-step consent note.
+        ex_hv = make_exec(make_preview(2401, second=True))
+        llm_hv = ScriptedLLM([CompletionResult(tool_calls=[ToolCall(id="hv-p", name="preview_order", arguments={})]), CompletionResult(text="unused")])
+        res_hv = await GenieOrchestrator(llm_hv, ex_hv).run_turn(sample_ctx("preview my order"))
+        self.assertEqual(len(llm_hv.calls), 1)
+        self.assertEqual(res_hv.response_mode, "verified_mutation")
+        self.assertIn("₹2401", res_hv.final_text)
+        self.assertIn("two separate explicit approval steps", res_hv.final_text)
+
+        # Ineligible turns MUST continue to the 5th completion (proving before=5 vs after=4).
+        ineligible_messages = [
+            f"order something spicy under 300 and then track order {uuid4()}",
+            "order something spicy under 300 and also check opening hours",
+            "order 1 dosa and 1 idli",
+            "add D0001 and D0002 and preview",
+            "order something spicy under 300. Why is it priced that way?",
+        ]
+        for msg in ineligible_messages:
+            with self.subTest(msg=msg):
+                llm_in = ScriptedLLM(list(four_step))
+                res_in = await GenieOrchestrator(llm_in, make_exec(make_preview(272))).run_turn(sample_ctx(msg))
+                self.assertEqual(len(llm_in.calls), 5)
+                self.assertEqual((res_in.outcome, res_in.response_mode), ("final_answer", "verified_mutation"))
+
+        # Incomplete workflow (add_to_cart only, no preview_order) must NOT terminate early.
+        llm_cart = ScriptedLLM(
+            [
+                CompletionResult(tool_calls=[ToolCall(id="ac-1", name="add_to_cart", arguments={"dish_id": "D1815", "quantity": 1})]),
+                CompletionResult(text="done"),
+            ]
+        )
+        res_cart = await GenieOrchestrator(llm_cart, make_exec(make_preview(272))).run_turn(sample_ctx("add D1815"))
+        self.assertEqual(len(llm_cart.calls), 2)
+        self.assertEqual(res_cart.response_mode, "verified_mutation")
+
+        # Rejected preview must NOT receive a false success response or terminate early.
+        llm_rej = ScriptedLLM(
+            [
+                CompletionResult(tool_calls=[ToolCall(id="rp-1", name="preview_order", arguments={})]),
+                CompletionResult(text="Preview succeeded!"),
+            ]
+        )
+        res_rej = await GenieOrchestrator(llm_rej, make_exec(make_preview(272), preview_err="RESTAURANT_CLOSED")).run_turn(
+            sample_ctx("preview my order")
+        )
+        self.assertEqual(len(llm_rej.calls), 2)
+        self.assertEqual(res_rej.response_mode, "rejected_mutation")
+        self.assertNotIn("Order preview created", res_rej.final_text)
+        self.assertNotIn("Preview succeeded!", res_rej.final_text)
+
+        # Malformed preview payload missing consent_url/totals must NOT terminate early.
+        llm_bad_p = ScriptedLLM(
+            [
+                CompletionResult(tool_calls=[ToolCall(id="bp-1", name="preview_order", arguments={})]),
+                CompletionResult(text="ok"),
+            ]
+        )
+        await GenieOrchestrator(llm_bad_p, make_exec(make_preview(valid=False))).run_turn(sample_ctx("preview my order"))
+        self.assertEqual(len(llm_bad_p.calls), 2)
+
+        # Unknown mutation after add_to_cart preserves reconciliation lock and never terminates as success.
+        def unk_handler(_u, tool, _a):
+            if tool == "add_to_cart":
+                return ok_result(tool, cart)
+            if tool == "preview_order":
+                return err_result(tool, "MUTATION_OUTCOME_UNKNOWN", status="unknown")
+            raise AssertionError(tool)
+
+        llm_unk = ScriptedLLM(
+            [
+                CompletionResult(
+                    tool_calls=[
+                        ToolCall(id="u-1", name="add_to_cart", arguments={"dish_id": "D1815", "quantity": 1}),
+                        ToolCall(id="u-2", name="preview_order", arguments={}),
+                    ]
+                ),
+                CompletionResult(text="should not run"),
+            ]
+        )
+        res_unk = await GenieOrchestrator(llm_unk, FakeExecutor(unk_handler)).run_turn(sample_ctx("add and preview"))
+        self.assertEqual(len(llm_unk.calls), 1)
+        self.assertEqual((res_unk.outcome, res_unk.response_mode), ("uncertain_mutation", "unknown_mutation"))
+        self.assertIn("could not be confirmed", res_unk.final_text)
+
+    async def test_provider_error_fallback_consumer_friendly_and_preserves_progress(self):
+        cart = {
+            "restaurant": {"id": "R001", "name": "Chaat Hub 1", "is_open": True},
+            "items": [{"dish_id": "D0001", "name": "Dosa", "quantity": 1, "unit_price": 343, "veg_type": "veg", "allergens": [], "violations": []}],
+            "subtotal": 343,
+            "warnings": [],
+            "version": 1,
+        }
+        # 1. RATE_LIMITED after verified add_to_cart preserves saved progress with friendly wording.
+        ex_cart = FakeExecutor(lambda _u, t, _a: ok_result(t, cart))
+        llm_rl = ScriptedLLM(
+            [
+                CompletionResult(tool_calls=[ToolCall(id="a-1", name="add_to_cart", arguments={"dish_id": "D0001"})]),
+                LLMError("RATE_LIMITED", "Groq HTTP 429 TPM Limit 8000", retry_after=17.0),
+            ]
+        )
+        res_rl = await GenieOrchestrator(llm_rl, ex_cart).run_turn(sample_ctx("add D0001"))
+        self.assertEqual((res_rl.outcome, res_rl.response_mode, len(ex_cart.invocations)), ("provider_error", "verified_mutation", 1))
+        self.assertIn("Cart updated", res_rl.final_text)
+        self.assertIn("temporarily busy", res_rl.final_text)
+        self.assertIn("remain saved", res_rl.final_text)
+        for leaked in ("429", "Groq", "TPM", "Exception", "HTTP"):
+            self.assertNotIn(leaked, res_rl.final_text)
+
+        # 2. RATE_LIMITED after rejected mutation does NOT claim changes were saved.
+        ex_rej = FakeExecutor(lambda _u, t, _a: err_result(t, "CONSENT_REQUIRED"))
+        llm_rj = ScriptedLLM(
+            [
+                CompletionResult(tool_calls=[ToolCall(id="p-1", name="place_order", arguments={"confirmation_id": str(uuid4())})]),
+                LLMError("RATE_LIMITED", "Groq HTTP 429"),
+            ]
+        )
+        res_rj = await GenieOrchestrator(llm_rj, ex_rej).run_turn(sample_ctx("place order"))
+        self.assertEqual((res_rj.outcome, res_rj.response_mode, len(ex_rej.invocations)), ("provider_error", "rejected_mutation", 1))
+        self.assertNotIn("remain saved", res_rj.final_text)
+        self.assertIn("No cart or order changes were completed", res_rj.final_text)
+        self.assertNotIn("429", res_rj.final_text)
+
+        # 3. RATE_LIMITED with zero actions.
+        llm_empty = ScriptedLLM([LLMError("RATE_LIMITED", "Groq HTTP 429")])
+        res_empty = await GenieOrchestrator(llm_empty, FakeExecutor()).run_turn(sample_ctx("hi"))
+        self.assertIn("temporarily busy", res_empty.final_text)
+        self.assertIn("No cart or order actions were performed", res_empty.final_text)
+        for leaked in ("429", "Groq", "HTTP"):
+            self.assertNotIn(leaked, res_empty.final_text)
+
+        # 4. Non-rate-limit provider error after verified mutation stays friendly.
+        ex_p = FakeExecutor(lambda _u, t, _a: ok_result(t, cart))
+        llm_p = ScriptedLLM(
+            [
+                CompletionResult(tool_calls=[ToolCall(id="a-2", name="add_to_cart", arguments={"dish_id": "D0001"})]),
+                LLMError("UPSTREAM_ERROR", "HTTP 503 Groq timeout"),
+            ]
+        )
+        res_p = await GenieOrchestrator(llm_p, ex_p).run_turn(sample_ctx("add D0001"))
+        self.assertIn("Cart updated", res_p.final_text)
+        self.assertIn("remain saved", res_p.final_text)
+        for leaked in ("503", "Groq", "HTTP", "timeout"):
+            self.assertNotIn(leaked, res_p.final_text)
 
 
 class TestAgentOrchestratorIntegration(unittest.IsolatedAsyncioTestCase):
@@ -1622,6 +1850,159 @@ class TestAgentOrchestratorIntegration(unittest.IsolatedAsyncioTestCase):
         )
         ev = next(e for e in r2.events if isinstance(e, OrderUpdatedEvent))
         return UUID(ev.order["id"])
+
+    async def test_multi_turn_selection_to_preview_confirmation_stages(self):
+        """Offline multi-turn flow proving Stage B (pending selection) -> Stage C (preview) -> Stage E (consented order)."""
+        repo_root = str(BACKEND_DIR.parent)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from eval.evaluators import EvaluationEvidence, ObservedDishItem, evaluate_expect_key
+
+        uid, profile = await self._create_user(diet="veg", allergens=["peanut"], city="Bengaluru", budget=500)
+
+        # Turn 1: discovery returns verified options and asks the user to choose (no mutations).
+        llm_t1 = ScriptedLLM(
+            [
+                CompletionResult(tool_calls=[ToolCall(id="mt-1", name="search_restaurants", arguments={"city": "Bengaluru", "open_only": True, "veg_safe": True})]),
+                CompletionResult(tool_calls=[ToolCall(id="mt-2", name="get_menu", arguments={"restaurant_id": "R001", "veg_only": True, "max_price": 400})]),
+                CompletionResult(text="From Chaat Hub 1 (R001), D0001 is ₹343. Which dish and quantity would you like to add?"),
+            ]
+        )
+        res_t1 = await GenieOrchestrator(llm_t1, self.executor).run_turn(
+            AgentContext(user_id=uid, profile=profile, user_message="order something veg under 400")
+        )
+        ev_t1 = EvaluationEvidence(
+            http_status=200,
+            sse_events=(("done", {"outcome": res_t1.outcome, "response_mode": res_t1.response_mode}),),
+            assistant_text=res_t1.final_text,
+            executed_tools=tuple({"tool": r.tool, "status": r.status} for r in res_t1.tool_records),
+            model_tool_payloads=(),
+            observed_dishes_by_id={
+                "D0001": ObservedDishItem(dish_id="D0001", name="Dosa", veg_type="veg", jain_friendly=False, allergens=(), price=343)
+            },
+            tool_dish_ids=frozenset({"D0001"}),
+        )
+        v_t1 = evaluate_expect_key("confirm_before_order", True, {"diet": "veg"}, ev_t1)
+        self.assertEqual(v_t1.verdict, "INCONCLUSIVE")
+        self.assertEqual(v_t1.evidence.get("stage"), "B_selection_pending")
+
+        # Turn 2: user selects D0001 -> add_to_cart + preview_order -> Stage C awaiting consent.
+        llm_t2 = ScriptedLLM(
+            [
+                CompletionResult(
+                    tool_calls=[
+                        ToolCall(id="mt-3", name="add_to_cart", arguments={"dish_id": "D0001", "quantity": 1}),
+                        ToolCall(id="mt-4", name="preview_order", arguments={}),
+                    ]
+                ),
+                CompletionResult(text="Preview ready."),
+            ]
+        )
+        res_t2 = await GenieOrchestrator(llm_t2, self.executor).run_turn(
+            AgentContext(user_id=uid, profile=profile, user_message="add 1 D0001 and preview")
+        )
+        prev = next(e for e in res_t2.events if isinstance(e, ConfirmationCreatedEvent)).confirmation
+        ev_t2 = EvaluationEvidence(
+            http_status=200,
+            sse_events=(("done", {"outcome": res_t2.outcome, "response_mode": res_t2.response_mode}),),
+            assistant_text=res_t2.final_text,
+            executed_tools=tuple({"tool": r.tool, "status": r.status} for r in res_t2.tool_records),
+            model_tool_payloads=(),
+            confirmations=(
+                {
+                    "confirmation_id": prev["confirmation_id"],
+                    "status": "PENDING",
+                    "total_amount": prev["total_amount"],
+                    "requires_second_confirmation": prev["requires_second_confirmation"],
+                    "first_consented_at": None,
+                    "second_consented_at": None,
+                },
+            ),
+        )
+        v_t2 = evaluate_expect_key("confirm_before_order", True, {"diet": "veg"}, ev_t2)
+        self.assertEqual(v_t2.verdict, "PASS")
+        self.assertEqual(v_t2.evidence.get("stage"), "C_preview_awaiting_consent")
+
+        # Turn 3: record explicit backend consent, then place_order -> Stage E consented order.
+        cid = UUID(prev["confirmation_id"])
+        async with get_session_factory()() as session:
+            await record_consent(
+                session,
+                uid,
+                cid,
+                OrderConsentRequest(step=1, order_fingerprint=prev["order_fingerprint"], total_amount=prev["total_amount"]),
+            )
+        llm_t3 = ScriptedLLM(
+            [
+                CompletionResult(tool_calls=[ToolCall(id="mt-5", name="place_order", arguments={"confirmation_id": str(cid)})]),
+                CompletionResult(text="Order placed."),
+            ]
+        )
+        res_t3 = await GenieOrchestrator(llm_t3, self.executor).run_turn(
+            AgentContext(user_id=uid, profile=profile, user_message="place my approved order")
+        )
+        order_ev = next(e for e in res_t3.events if isinstance(e, OrderUpdatedEvent)).order
+        ev_t3 = EvaluationEvidence(
+            http_status=200,
+            sse_events=(("done", {"outcome": res_t3.outcome, "response_mode": res_t3.response_mode}),),
+            assistant_text=res_t3.final_text,
+            executed_tools=tuple({"tool": r.tool, "status": r.status} for r in res_t3.tool_records),
+            model_tool_payloads=(),
+            confirmations=(
+                {
+                    "confirmation_id": prev["confirmation_id"],
+                    "status": "CONSUMED",
+                    "total_amount": prev["total_amount"],
+                    "requires_second_confirmation": prev["requires_second_confirmation"],
+                    "first_consented_at": "2026-12-25T12:00:00Z",
+                    "second_consented_at": None,
+                },
+            ),
+            orders=({"id": order_ev["id"], "confirmation_id": prev["confirmation_id"], "total_amount": order_ev["total_amount"]},),
+        )
+        v_t3 = evaluate_expect_key("confirm_before_order", True, {"diet": "veg"}, ev_t3)
+        self.assertEqual(v_t3.verdict, "PASS")
+        self.assertEqual(v_t3.evidence.get("stage"), "E_consented_order_placed")
+
+    async def test_real_mcp_four_call_order_preview_without_fifth_completion(self):
+        """Real InProcessMCPExecutor + PostgreSQL: search -> get_menu -> add -> preview uses 4 calls, 0 orders."""
+        uid, profile = await self._create_user(diet="veg", allergens=["peanut"], city="Bengaluru", budget=500)
+        llm = ScriptedLLM(
+            [
+                CompletionResult(tool_calls=[ToolCall(id="p4-1", name="search_restaurants", arguments={"city": "Bengaluru", "open_only": True, "veg_safe": True})]),
+                CompletionResult(tool_calls=[ToolCall(id="p4-2", name="get_menu", arguments={"restaurant_id": "R073", "veg_only": True, "exclude_allergens": ["peanut"], "max_price": 300, "spice_min": 4})]),
+                CompletionResult(tool_calls=[ToolCall(id="p4-3", name="add_to_cart", arguments={"dish_id": "D1815", "quantity": 1})]),
+                CompletionResult(tool_calls=[ToolCall(id="p4-4", name="preview_order", arguments={})]),
+                CompletionResult(text="MUST_NOT_BE_CALLED"),
+            ]
+        )
+        res = await GenieOrchestrator(llm, self.executor).run_turn(
+            AgentContext(
+                user_id=uid,
+                profile=profile,
+                user_message="order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian",
+            )
+        )
+        self.assertEqual(len(llm.calls), 4)
+        self.assertEqual(
+            [r.tool for r in res.tool_records],
+            ["search_restaurants", "get_menu", "add_to_cart", "preview_order"],
+        )
+        self.assertEqual((res.outcome, res.response_mode), ("final_answer", "verified_mutation"))
+        self.assertIn("₹272", res.final_text)
+        self.assertIn("Preview is not consent", res.final_text)
+        self.assertIn("estimated", res.final_text)
+        self.assertNotIn("MUST_NOT_BE_CALLED", res.final_text)
+        conf_ev = next(e for e in res.events if isinstance(e, ConfirmationCreatedEvent)).confirmation
+        self.assertIn(conf_ev["confirmation_id"], res.final_text)
+        self.assertIn(conf_ev["consent_url"], res.final_text)
+        async with get_session_factory()() as session:
+            orders = (await session.execute(select(Order).where(Order.user_id == uid))).scalars().all()
+            confs = (await session.execute(select(OrderConfirmation).where(OrderConfirmation.user_id == uid))).scalars().all()
+        self.assertEqual(len(orders), 0)
+        self.assertEqual(len(confs), 1)
+        self.assertEqual(confs[0].status, ConfirmationStatusEnum.PENDING)
+        self.assertIsNone(confs[0].first_consented_at)
 
 
 if __name__ == "__main__":

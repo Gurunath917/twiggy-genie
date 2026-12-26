@@ -123,6 +123,23 @@ _COMMERCE_ACTION_REQUEST_RE = re.compile(
     r"\b(?:order|buy|purchase|checkout|place|add|remove|clear|cancel|abort|pay|book|confirm|switch|replace|reorder|make\s+it)\b",
     re.IGNORECASE,
 )
+_PREVIEW_EXTRA_ACTION_RE = re.compile(
+    r"\b(?:"
+    r"cancel|abort|track|status|receipt|history|refund|"
+    r"compare|comparison|versus|vs|also|then|after\s+that|as\s+well|next|plus|"
+    r"hours|opening|rating|distance|address|profile|switch|replace|"
+    r"remove|delete|clear|empty|dessert|drink|beverage|starter|side|bread|naan|roti|"
+    r"explain|why|describe|ingredients?|calories|nutrition|"
+    r"more\s+options|other\s+(?:options|dishes|restaurants|places|kitchens)|alternatives?|"
+    r"another\s+(?:dish|item|restaurant|order)|second\s+order|two\s+orders|multiple"
+    r")\b",
+    re.IGNORECASE,
+)
+_PREVIEW_MULTI_ITEM_RE = re.compile(
+    r"\band\s+(?:(?:a|an|one|two|three|four|five|\d+)\s+(?!separate\b|explicit\b|consent\b|approval\b)|add\b|order\b|get\b)",
+    re.IGNORECASE,
+)
+_DISH_ID_TOKEN_RE = re.compile(r"\bD\d{4}\b", re.IGNORECASE)
 # Best-effort defense-in-depth heuristic for unverified completion prose.
 # Natural-language regex checks are NOT a complete security boundary; clients
 # and evaluators must rely on structured ``response_mode`` and tool events.
@@ -511,6 +528,96 @@ def _summarize_verified_actions(
     return " ".join(parts).strip()
 
 
+def _format_provider_error_text(
+    *,
+    error_category: str,
+    verified_successes: list[tuple[str, dict[str, Any]]],
+    rejected_mutators: list[ToolAuditRecord],
+) -> str:
+    """Return concise consumer-facing text without exposing HTTP/provider internals."""
+    is_rate_limited = error_category == "RATE_LIMITED"
+    if verified_successes or rejected_mutators:
+        summary_text = _summarize_verified_actions(
+            verified_successes, rejected_mutators
+        )
+        lead = (
+            "I'm temporarily busy and couldn't finish replying."
+            if is_rate_limited
+            else "I couldn't finish replying right now."
+        )
+        status_note = (
+            "Your completed changes above remain saved, and no further actions were taken."
+            if verified_successes
+            else "No cart or order changes were completed, and no further actions were taken."
+        )
+        retry_note = (
+            "Please wait a moment and try again if you need anything else."
+            if is_rate_limited
+            else "Please try again in a moment if you need anything else."
+        )
+        return f"{summary_text} {lead} {status_note} {retry_note}".strip()
+    if is_rate_limited:
+        return (
+            "I'm temporarily busy and couldn't complete your request right now. "
+            "No cart or order actions were performed. Please wait a moment and try again."
+        )
+    return (
+        "I couldn't complete your request right now. "
+        "No cart or order actions were performed. Please try again in a moment."
+    )
+
+
+def _is_valid_preview_payload(structured: dict[str, Any]) -> bool:
+    cid = structured.get("confirmation_id")
+    consent_url = structured.get("consent_url")
+    if not isinstance(cid, str) or not cid.strip():
+        return False
+    if not isinstance(consent_url, str) or not consent_url.strip():
+        return False
+    for key in ("total_amount", "eta_minutes", "expires_in_seconds"):
+        val = structured.get(key)
+        if isinstance(val, bool) or not isinstance(val, int):
+            return False
+    return True
+
+
+def _is_terminal_preview_eligible(
+    *,
+    user_message: str,
+    tool_records: list[ToolAuditRecord],
+    verified_successes: list[tuple[str, dict[str, Any]]],
+    verified_mutating_tools: set[str],
+    rejected_mutators: list[ToolAuditRecord],
+) -> bool:
+    """Return True only when a completed preview_order safely concludes the turn.
+
+    Because verified mutation turns discard model-generated prose in favor of
+    authoritative structured summaries, terminating here skips a redundant
+    provider request without altering commerce semantics or consent boundaries.
+    """
+    if "preview_order" not in verified_mutating_tools:
+        return False
+    if "place_order" in verified_mutating_tools or "cancel_order" in verified_mutating_tools:
+        return False
+    if rejected_mutators or not tool_records or not verified_successes:
+        return False
+    if verified_successes[-1][0] != "preview_order":
+        return False
+    if not _is_valid_preview_payload(verified_successes[-1][1]):
+        return False
+    if tool_records[-1].tool != "preview_order" or tool_records[-1].status != "ok":
+        return False
+    if any(r.status != "ok" or r.tool in ("place_order", "cancel_order", "track_order") for r in tool_records):
+        return False
+    if "?" in user_message or _UUID_RE.search(user_message):
+        return False
+    if _PREVIEW_EXTRA_ACTION_RE.search(user_message) or _PREVIEW_MULTI_ITEM_RE.search(user_message):
+        return False
+    if len({m.upper() for m in _DISH_ID_TOKEN_RE.findall(user_message)}) > 1:
+        return False
+    return True
+
+
 def _detect_unverified_claims(
     text: str, verified_tools: set[str]
 ) -> list[str]:
@@ -861,19 +968,11 @@ class GenieOrchestrator:
                         },
                     ),
                 )
-                if verified_successes or rejected_mutators:
-                    summary_text = _summarize_verified_actions(
-                        verified_successes, rejected_mutators
-                    )
-                    final_text = (
-                        f"{summary_text} I could not finish replying because the "
-                        "assistant service returned an error. No further actions were run."
-                    ).strip()
-                else:
-                    final_text = (
-                        "I could not complete your request because the assistant service "
-                        "returned an error. No cart or order actions were performed."
-                    )
+                final_text = _format_provider_error_text(
+                    error_category=exc.category,
+                    verified_successes=verified_successes,
+                    rejected_mutators=rejected_mutators,
+                )
                 prov_mode: ResponseMode = (
                     "verified_mutation"
                     if verified_mutating_tools
@@ -1264,6 +1363,40 @@ class GenieOrchestrator:
                         name=call.name,
                         content=result.model_payload_json,
                     )
+                )
+
+            # Skip the redundant final LLM call when a clean preview_order
+            # completes the requested ordering workflow (model prose would be
+            # discarded in favor of _summarize_verified_actions anyway).
+            if _is_terminal_preview_eligible(
+                user_message=normalized_message,
+                tool_records=tool_records,
+                verified_successes=verified_successes,
+                verified_mutating_tools=verified_mutating_tools,
+                rejected_mutators=rejected_mutators,
+            ):
+                final_text = _summarize_verified_actions(verified_successes, [])
+                await self._emit(events, on_event, MessageDeltaEvent(text=final_text))
+                await self._emit(
+                    events,
+                    on_event,
+                    TurnCompletedEvent(
+                        outcome="final_answer",
+                        response_mode="verified_mutation",
+                        tool_calls=tool_calls_used,
+                        final_text=final_text,
+                    ),
+                )
+                return AgentTurnResult(
+                    outcome="final_answer",
+                    response_mode="verified_mutation",
+                    final_text=final_text,
+                    events=events,
+                    tool_records=tool_records,
+                    tool_call_count=tool_calls_used,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    total_tokens=total_tokens,
                 )
 
         prior = _summarize_verified_actions(verified_successes, rejected_mutators)
