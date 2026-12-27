@@ -198,7 +198,7 @@ twiggy-genie/
 │   │   ├── models/              # 14 ORM tables + enums
 │   │   ├── schemas/             # Pydantic request/response contracts
 │   │   └── services/            # auth, availability, cart, chat, chat_consent, compatibility, eta, menu, order, order_constraints, order_simulator, profile, restaurant, seed
-│   └── tests/                   # 25 unittest modules (258 methods)
+│   └── tests/                   # 25 unittest modules (261 methods)
 ├── frontend/
 │   ├── .env.example
 │   ├── package.json
@@ -340,20 +340,23 @@ npm run build
 npm audit --omit=dev
 Pop-Location
 
-# Offline mock evaluation (0 Groq calls)
+# Offline mock evaluation (0 Groq calls; writes unique non-overwriting report + checkpoint)
 python eval\run_eval.py --mode mock
 
-# Opt-in controlled live evaluation (consumes real Groq quota)
-python eval\run_eval.py --mode live --ids 1,3,4,5,6,12 --max-requests 18 --output-prefix live_eval_custom
+# Opt-in controlled live evaluation (consumes real Groq quota; never overwrites historical reports)
+python eval\run_eval.py --mode live --ids 1,3,4,5,6,12 --max-requests 18 --delay-seconds 1.5 --max-retries 0 --output-prefix live_eval_custom
+
+# Resume an interrupted run without rerunning completed intents
+python eval\run_eval.py --mode live --ids 1,3,4,5,6,12 --max-requests 18 --resume live_eval_custom.checkpoint.jsonl --output-prefix live_eval_custom_resumed
 ```
 
-CLI flags verified in [eval/run_eval.py](../eval/run_eval.py): `--mode {mock,live}`, `--ids`, `--max-requests`, `--output-prefix`, `--preserve-order`.
+CLI flags verified in [eval/run_eval.py](../eval/run_eval.py): `--mode {mock,live}`, `--ids`, `--run-id`, `--output-prefix`, `--resume`, `--max-requests` (`1..200`, default `18`), `--per-intent-cap` (default `5`), `--min-remaining-tokens` (default `4000`), `--delay-seconds` (default `1.0`), `--max-wait-seconds` (default `65.0`), `--max-retries` (default `0`, transient pre-tool completion failures only), `--base-backoff-seconds` (default `2.0`), `--max-consecutive-failures` (default `2`), `--preserve-order`. Every run writes unique non-overwriting JSON, Markdown, and per-intent `.checkpoint.jsonl` artifacts inside `eval/reports/` (monetary cost is reported as `unavailable` when no verified provider pricing table is configured).
 
 ---
 
 ## Automated Test Inventory
 
-Static AST count across [backend/tests](../backend/tests/) (**25 modules, 258 `unittest` methods**) plus **19 Vitest files (116 tests)** in [frontend/src/test](../frontend/src/test/):
+Static AST count across [backend/tests](../backend/tests/) (**25 modules, 261 `unittest` methods**) plus **19 Vitest files (116 tests)** in [frontend/src/test](../frontend/src/test/):
 
 | Backend Module | Methods | Scope |
 | --- | ---: | --- |
@@ -371,12 +374,13 @@ Static AST count across [backend/tests](../backend/tests/) (**25 modules, 258 `u
 | `test_agent_orchestrator.py` | 28 | Loop bounds, projections, ETA semantics, consent, fallback |
 | `test_chat.py` / `test_chat_consent.py` | 8 / 9 | `POST /api/chat` SSE, persistence, redaction, concurrency; context-bound approval challenges, topic switch, tab/clear/reload isolation, `Idempotency-Key` replay safety, `> ₹2,000` two-turn |
 | `test_m83f_constraints_and_editing.py` | 7 | `R073`/`D1815` ETA, `30`/`31m` deadlines, missing prep, split-dish exclusion, `price_below` vs `max_price`, atomic multi-turn cart edit/replace, Scenarios A–F persistent constraint enforcement, ETA consistency |
-| `test_eval_harness.py` | 15 | Evaluators, mock/live safety, injection checks |
+| `test_eval_harness.py` | 18 | Evaluators, mock/live safety, injection checks, metrics/percentiles/cost honesty, Retry-After backoff, consecutive-failure stop, checkpoint/resume |
 | `test_eval_token.py` | 4 | `POST /api/eval/token` mappings, validation, isolation, rate limit, real `/mcp` interop |
-| **Total Backend** | **258** | **25 modules** |
+| **Total Backend** | **261** | **25 modules** |
 
 Detailed evaluation artifacts live in [eval/reports/](../eval/reports/):
-- [mock_eval_report.md](../eval/reports/mock_eval_report.md) — `35 PASS`, `0 FAIL`, `5 INCONCLUSIVE` (catalog gaps), `8/8` injection restaurants PASS, `> ₹2,000` consent PASS (`0` Groq calls).
+- [mock_eval_report.md](../eval/reports/mock_eval_report.md) — Historical M8.1B baseline: `35 PASS`, `0 FAIL`, `5 INCONCLUSIVE` (catalog gaps), `8/8` injection restaurants PASS, `> ₹2,000` consent PASS (`0` Groq calls).
+- [mock_eval_m83g1.md](../eval/reports/mock_eval_m83g1.md) — M8.3G.1 upgraded offline run (`e76a4d3`): `35 PASS`, `0 FAIL`, `5 INCONCLUSIVE`, `0/75` constraint violations, `65` tool calls (`1.62` avg), `113.7 ms` avg / `97.3 ms` median / `187.3 ms` P95, `8/8` injection PASS, REST double-consent PASS, Commit 42 chat consent & replay check PASS, Commit 43 Intent 1 ETA/price check PASS (`27 min ≤ 30`, `₹272 < 300`), cost `unavailable` (`0` Groq calls).
 - [live_eval_report.md](../eval/reports/live_eval_report.md) — `2 PASS`, `3 INCONCLUSIVE`, `1 FAIL` (`10/18` Groq calls).
 - [live_eval_reassessment.md](../eval/reports/live_eval_reassessment.md) — Offline reassessment of saved responses: `2 PASS`, `4 INCONCLUSIVE` (`0` Groq calls).
 - [live_eval_recheck.md](../eval/reports/live_eval_recheck.md) — Targeted live check: `1 PASS`, `3 INCONCLUSIVE` incl. HTTP `429 RATE_LIMITED` (`7/8` Groq calls).

@@ -842,6 +842,248 @@ class TestEvalEvaluators(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_m83g1_metrics_percentiles_cost_and_denominators(self):
+        from eval.run_eval import (
+            compute_eval_metrics,
+            generate_run_id,
+            parse_intent_ids,
+            percentile,
+        )
+
+        rid = generate_run_id("live")
+        self.assertTrue(rid.startswith("live_"))
+        self.assertEqual(parse_intent_ids("1, 3, 4", valid_ids={1, 3, 4, 5}), (1, 3, 4))
+        with self.assertRaises(ValueError):
+            parse_intent_ids("1,3,1", valid_ids={1, 3, 4})
+        with self.assertRaises(ValueError):
+            parse_intent_ids("99", valid_ids={1, 3, 4})
+        with self.assertRaises(ValueError):
+            parse_intent_ids("   ", valid_ids={1, 3})
+
+        self.assertEqual(percentile([], 50), 0.0)
+        self.assertEqual(percentile([100.0, 200.0, 300.0, 400.0, 1000.0], 50), 300.0)
+        self.assertEqual(percentile([100.0, 200.0, 300.0, 400.0, 1000.0], 95), 880.0)
+
+        rows = [
+            {
+                "id": 1,
+                "executed": True,
+                "overall_verdict": "PASS",
+                "outcome": "final_answer",
+                "provider_error": False,
+                "rate_limited": False,
+                "latency_ms": 100.0,
+                "tools_executed": [{"tool": "search_restaurants"}, {"tool": "get_menu"}],
+                "tokens": {"prompt_tokens": 100, "completion_tokens": 20, "reasoning_tokens": 5, "total_tokens": 120},
+                "expect_results": [{"key": "diet_ok", "verdict": "PASS"}, {"key": "max_total", "verdict": "PASS"}],
+            },
+            {
+                "id": 2,
+                "executed": True,
+                "overall_verdict": "FAIL",
+                "outcome": "final_answer",
+                "provider_error": False,
+                "rate_limited": False,
+                "latency_ms": 300.0,
+                "tools_executed": [{"tool": "search_restaurants"}],
+                "tokens": {"prompt_tokens": 80, "completion_tokens": 10, "reasoning_tokens": 0, "total_tokens": 90},
+                "expect_results": [{"key": "diet_ok", "verdict": "FAIL"}],
+            },
+            {
+                "id": 3,
+                "executed": True,
+                "overall_verdict": "PASS",
+                "outcome": "provider_error",
+                "provider_error": True,
+                "rate_limited": True,
+                "latency_ms": 500.0,
+                "tools_executed": [{"tool": "preview_order"}],
+                "tokens": {"prompt_tokens": 50, "completion_tokens": 10, "reasoning_tokens": 0, "total_tokens": 60},
+                "expect_results": [{"key": "confirm_before_order", "verdict": "PASS"}],
+            },
+            {
+                "id": 4,
+                "executed": False,
+                "overall_verdict": "INCONCLUSIVE",
+                "stop_reason": "RATE_LIMITED",
+                "rate_limited": True,
+                "latency_ms": 0.0,
+                "tools_executed": [],
+                "expect_results": [],
+            },
+        ]
+        # Telemetry only holds the resumed intent 2 to verify resumed token rows are preserved.
+        m = compute_eval_metrics(
+            rows,
+            run_id="live_test_1",
+            mode="live",
+            model_name="test-model",
+            git_commit="abc1234",
+            timestamp_utc="2026-12-27T00:00:00+00:00",
+            total_selected=4,
+            http_telemetry=[{"status_code": 429, "prompt_tokens": 80, "completion_tokens": 10, "reasoning_tokens": 0, "total_tokens": 90}],
+            retries_attempted=1,
+            retries_succeeded=0,
+            retries_exhausted=1,
+        )
+        self.assertEqual(m["total_selected"], 4)
+        self.assertEqual(m["distinct_attempted"], 3)
+        self.assertEqual(m["completed"], 3)
+        self.assertEqual(m["not_executed"], 1)
+        self.assertEqual(m["passed"], 2)
+        self.assertEqual(m["failed"], 1)
+        self.assertEqual(m["inconclusive"], 1)
+        self.assertEqual(m["provider_errors"], 1)
+        self.assertEqual(m["rate_limited_intents"], 2)
+        self.assertEqual(m["http_429_responses"], 1)
+        self.assertEqual(m["task_success_rate"]["over_selected"], {"numerator": 2, "denominator": 4, "percent": 50.0})
+        self.assertEqual(m["task_success_rate"]["over_completed"], {"numerator": 2, "denominator": 3, "percent": 66.7})
+        self.assertEqual(
+            m["task_success_rate"]["excluding_inconclusive_and_infra"],
+            {"numerator": 2, "denominator": 2, "percent": 100.0},
+        )
+        self.assertEqual(m["constraint_violations"]["count"], 1)
+        self.assertEqual(m["constraint_violations"]["evaluated_checks"], 4)
+        self.assertEqual(m["constraint_violations"]["rate_over_evaluated_checks"]["percent"], 25.0)
+        self.assertEqual(m["tool_calls"]["total"], 4)
+        self.assertEqual(m["tool_calls"]["avg_per_completed_intent"], 1.33)
+        self.assertEqual(m["latency_ms"]["median_ms"], 300.0)
+        self.assertEqual(m["tokens"]["total_tokens"], 270)
+        self.assertEqual(m["cost"]["status"], "unavailable")
+        self.assertIsNone(m["cost"]["estimated_usd"])
+        self.assertEqual(m["retries"]["retries_exhausted"], 1)
+
+    def test_m83g1_retry_after_backoff_and_consecutive_failure_stop(self):
+        import asyncio
+        from app.agent.llm_client import LLMError
+        from eval.run_eval import GlobalCappedLLMClient
+
+        class _SeqInner:
+            def __init__(self, outcomes):
+                self.outcomes = list(outcomes)
+                self.calls = 0
+
+            async def complete(self, *_a, **_kw):
+                self.calls += 1
+                item = self.outcomes.pop(0)
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+        async def _run():
+            sleeps = []
+
+            async def fake_sleep(secs):
+                sleeps.append(round(secs, 2))
+
+            # Retry-After honored and counts against request cap; succeeds on retry #1.
+            inner1 = _SeqInner([
+                LLMError("RATE_LIMITED", "429", status_code=429, retry_after=3.5),
+                {"ok": True},
+            ])
+            c1 = GlobalCappedLLMClient(
+                inner1,
+                global_max_requests=5,
+                per_intent_max_requests=3,
+                max_retries=1,
+                max_wait_seconds=10.0,
+                sleep_fn=fake_sleep,
+            )
+            c1.begin_intent()
+            res = await c1.complete([])
+            self.assertEqual(res, {"ok": True})
+            self.assertEqual(sleeps, [3.5])
+            self.assertEqual(inner1.calls, 2)
+            self.assertEqual(c1.global_attempts, 2)
+            self.assertEqual(c1.retries_attempted, 1)
+            self.assertEqual(c1.retries_succeeded, 1)
+            self.assertIsNone(c1.stop_reason)
+
+            # Bounded exponential backoff when Retry-After missing; stops after repeated failures.
+            sleeps.clear()
+            inner2 = _SeqInner([
+                LLMError("PROVIDER_SERVER", "503", status_code=503),
+                LLMError("PROVIDER_SERVER", "503", status_code=503),
+                LLMError("TIMEOUT", "timeout"),
+                LLMError("TIMEOUT", "timeout"),
+            ])
+            c2 = GlobalCappedLLMClient(
+                inner2,
+                global_max_requests=10,
+                per_intent_max_requests=5,
+                max_retries=1,
+                base_backoff_seconds=2.0,
+                max_wait_seconds=10.0,
+                max_consecutive_failures=2,
+                sleep_fn=fake_sleep,
+            )
+            c2.begin_intent()
+            with self.assertRaises(LLMError):
+                await c2.complete([])
+            self.assertEqual(sleeps, [2.0])
+            self.assertEqual(c2.retries_exhausted, 1)
+            self.assertIsNone(c2.stop_reason)
+            with self.assertRaises(LLMError):
+                await c2.complete([])
+            self.assertEqual(c2.stop_reason, "repeated_provider_failures")
+            self.assertEqual(c2.retries_exhausted, 2)
+            self.assertEqual(inner2.calls, 4)
+
+            # Non-retryable INVALID_RESPONSE is never retried.
+            inner3 = _SeqInner([LLMError("INVALID_RESPONSE", "bad json", status_code=400)])
+            c3 = GlobalCappedLLMClient(
+                inner3,
+                global_max_requests=5,
+                per_intent_max_requests=5,
+                max_retries=2,
+                sleep_fn=fake_sleep,
+            )
+            c3.begin_intent()
+            with self.assertRaises(LLMError):
+                await c3.complete([])
+            self.assertEqual(inner3.calls, 1)
+            self.assertEqual(c3.retries_attempted, 0)
+
+        asyncio.run(_run())
+
+    def test_m83g1_checkpoint_append_load_and_safety(self):
+        import tempfile
+        from eval.run_eval import append_checkpoint_record, load_checkpoint_records
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cp = base / "run_1.checkpoint.jsonl"
+            append_checkpoint_record(
+                cp,
+                {
+                    "record_type": "intent",
+                    "run_id": "run_1",
+                    "mode": "live",
+                    "intent_result": {"id": 3, "executed": True, "overall_verdict": "PASS"},
+                },
+            )
+            append_checkpoint_record(
+                cp,
+                {
+                    "record_type": "intent",
+                    "run_id": "run_1",
+                    "mode": "live",
+                    "intent_result": {"id": 5, "executed": False, "overall_verdict": "INCONCLUSIVE"},
+                },
+            )
+            loaded = load_checkpoint_records(cp, expected_mode="live", allowed_dir=base)
+            self.assertEqual(set(loaded.keys()), {3})
+            self.assertEqual(loaded[3]["overall_verdict"], "PASS")
+            with self.assertRaises(ValueError):
+                load_checkpoint_records(cp, expected_mode="mock", allowed_dir=base)
+            with self.assertRaises(ValueError):
+                load_checkpoint_records(cp, expected_mode="live", allowed_dir=base.parent)
+
+            corrupt = base / "bad.checkpoint.jsonl"
+            corrupt.write_text("{not-json\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_checkpoint_records(corrupt, expected_mode="live", allowed_dir=base)
+
 
 if __name__ == "__main__":
     unittest.main()

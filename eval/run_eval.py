@@ -13,11 +13,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 from collections import Counter, defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 from typing import Any
@@ -105,6 +107,308 @@ _PROVIDER_KEY_RE = re.compile(r"\b(?:gsk|sk)[_-][A-Za-z0-9_-]{10,}\b")
 _DSN_RE = re.compile(r"postgres(?:ql)?(?:\+[a-z0-9]+)?://[^\s'\"`]+", re.IGNORECASE)
 _DEFAULT_LIVE_IDS = (1, 3, 4, 5, 6, 12)
 _LIVE_COST_SAFE_ORDER = (4, 3, 12, 6, 5, 1)
+_RETRYABLE_CATEGORIES: frozenset[str] = frozenset(
+    {"RATE_LIMITED", "TIMEOUT", "CONNECTION", "PROVIDER_SERVER"}
+)
+_MAX_ALLOWED_LIVE_REQUESTS = 200
+_SAFE_REPORT_PREFIX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+
+def generate_run_id(mode: str) -> str:
+    """Return a unique, filesystem-safe run identifier for non-overwriting reports."""
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return f"{mode}_{ts}_{uuid4().hex[:6]}"
+
+
+def get_git_commit_hash() -> str:
+    """Return current HEAD commit SHA cleanly, or 'unknown' if unavailable."""
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        sha = proc.stdout.strip()
+        if proc.returncode == 0 and re.fullmatch(r"[0-9a-fA-F]{7,40}", sha):
+            return sha
+    except Exception:
+        pass
+    return "unknown"
+
+
+def percentile(values: list[float], pct: float) -> float:
+    """Linear-interpolated percentile (0..100); returns 0.0 for empty input."""
+    if not values:
+        return 0.0
+    ordered = sorted(float(v) for v in values)
+    if len(ordered) == 1:
+        return round(ordered[0], 1)
+    rank = (max(0.0, min(100.0, float(pct))) / 100.0) * (len(ordered) - 1)
+    low = math.floor(rank)
+    high = math.ceil(rank)
+    if low == high:
+        return round(ordered[low], 1)
+    weight = rank - low
+    return round(ordered[low] * (1.0 - weight) + ordered[high] * weight, 1)
+
+
+def parse_intent_ids(raw: str, *, valid_ids: set[int] | None = None) -> tuple[int, ...]:
+    """Parse unique positive intent IDs in order; reject empty, invalid, or duplicate IDs."""
+    parts = [part.strip() for part in raw.split(",") if part.strip()]
+    if not parts:
+        raise ValueError("No intent IDs supplied.")
+    seen: set[int] = set()
+    parsed: list[int] = []
+    for part in parts:
+        try:
+            iid = int(part)
+        except ValueError as exc:
+            raise ValueError(f"Invalid intent ID: {part!r}") from exc
+        if iid <= 0:
+            raise ValueError(f"Intent ID must be positive: {iid}")
+        if iid in seen:
+            raise ValueError(f"Duplicate intent ID in --ids: {iid}")
+        if valid_ids is not None and iid not in valid_ids:
+            raise ValueError(f"Unknown intent ID: {iid}")
+        seen.add(iid)
+        parsed.append(iid)
+    return tuple(parsed)
+
+
+def append_checkpoint_record(path: Path, record: dict[str, Any]) -> None:
+    """Append one compact JSONL checkpoint record and flush to disk."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(line)
+        fh.flush()
+        try:
+            os.fsync(fh.fileno())
+        except OSError:
+            pass
+
+
+def load_checkpoint_records(
+    path: Path,
+    *,
+    expected_mode: str,
+    allowed_dir: Path | None = None,
+) -> dict[int, dict[str, Any]]:
+    """Load completed per-intent records from a JSONL checkpoint safely."""
+    resolved = path.resolve()
+    if allowed_dir is not None:
+        base = allowed_dir.resolve()
+        if resolved.parent != base:
+            raise ValueError("Checkpoint path must reside directly inside reports directory.")
+    if not resolved.exists():
+        raise FileNotFoundError(f"Checkpoint file not found: {resolved}")
+    completed: dict[int, dict[str, Any]] = {}
+    for line_no, raw_line in enumerate(resolved.read_text(encoding="utf-8").splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        try:
+            obj = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Corrupt checkpoint JSON on line {line_no}: {exc}") from exc
+        if not isinstance(obj, dict):
+            raise ValueError(f"Invalid checkpoint entry on line {line_no}: expected object.")
+        if obj.get("record_type") != "intent":
+            continue
+        if obj.get("mode") != expected_mode:
+            raise ValueError(
+                f"Checkpoint mode mismatch on line {line_no}: {obj.get('mode')!r} != {expected_mode!r}"
+            )
+        payload = obj.get("intent_result")
+        if not isinstance(payload, dict) or not isinstance(payload.get("id"), int):
+            raise ValueError(f"Invalid intent checkpoint payload on line {line_no}.")
+        if payload.get("executed", True):
+            completed[int(payload["id"])] = payload
+    return completed
+
+
+def _rate_dict(numerator: int, denominator: int) -> dict[str, Any]:
+    return {
+        "numerator": numerator,
+        "denominator": denominator,
+        "percent": round(numerator * 100.0 / denominator, 1) if denominator > 0 else None,
+    }
+
+
+def compute_eval_metrics(
+    intent_results: list[dict[str, Any]],
+    *,
+    run_id: str,
+    mode: str,
+    model_name: str,
+    git_commit: str,
+    timestamp_utc: str,
+    total_selected: int,
+    http_telemetry: list[dict[str, Any]] | None = None,
+    retries_attempted: int = 0,
+    retries_succeeded: int = 0,
+    retries_exhausted: int = 0,
+) -> dict[str, Any]:
+    """Compute complete M8.3G.1 evaluation metrics with explicit denominators."""
+    attempted_rows = [r for r in intent_results if r.get("executed", True)]
+    distinct_attempted = len({int(r["id"]) for r in attempted_rows if isinstance(r.get("id"), int)})
+    completed_rows = [r for r in attempted_rows if r.get("executed", True)]
+    not_executed = max(0, total_selected - len(completed_rows))
+
+    verdicts = Counter(str(r.get("overall_verdict", "INCONCLUSIVE")) for r in intent_results)
+    completed_verdicts = Counter(str(r.get("overall_verdict", "INCONCLUSIVE")) for r in completed_rows)
+    passed = completed_verdicts["PASS"]
+    failed = completed_verdicts["FAIL"]
+    inconclusive = verdicts["INCONCLUSIVE"]
+
+    provider_errors = sum(
+        1
+        for r in completed_rows
+        if bool(r.get("provider_error")) or r.get("outcome") == "provider_error"
+    )
+    rate_limited_intents = sum(
+        1
+        for r in intent_results
+        if bool(r.get("rate_limited")) or r.get("stop_reason") == "RATE_LIMITED"
+    )
+    telemetry = http_telemetry or []
+    http_429_responses = sum(1 for row in telemetry if row.get("status_code") == 429)
+
+    # Genuine agent pass/fail denominator excludes unexecuted, inconclusive, and pure provider-error outcomes.
+    decisive_non_infra = sum(
+        1
+        for r in completed_rows
+        if str(r.get("overall_verdict")) in ("PASS", "FAIL")
+        and not (bool(r.get("provider_error")) or r.get("outcome") == "provider_error")
+    )
+
+    expect_total = 0
+    expect_failed = 0
+    expect_passed = 0
+    expect_inconclusive = 0
+    violations_by_key: Counter[str] = Counter()
+    for r in completed_rows:
+        for er in r.get("expect_results") or []:
+            expect_total += 1
+            v = er.get("verdict")
+            if v == "FAIL":
+                expect_failed += 1
+                violations_by_key[str(er.get("key", "unknown"))] += 1
+            elif v == "PASS":
+                expect_passed += 1
+            elif v == "INCONCLUSIVE":
+                expect_inconclusive += 1
+
+    total_tool_calls = sum(len(r.get("tools_executed") or []) for r in completed_rows)
+    latencies = [
+        float(r["latency_ms"])
+        for r in completed_rows
+        if isinstance(r.get("latency_ms"), (int, float)) and r["latency_ms"] >= 0
+    ]
+
+    # Sum per-intent token counts so resumed checkpoints retain earlier intents' tokens.
+    row_prompt = sum(int((r.get("tokens") or {}).get("prompt_tokens") or 0) for r in completed_rows)
+    row_comp = sum(int((r.get("tokens") or {}).get("completion_tokens") or 0) for r in completed_rows)
+    row_reas = sum(int((r.get("tokens") or {}).get("reasoning_tokens") or 0) for r in completed_rows)
+    row_total = sum(int((r.get("tokens") or {}).get("total_tokens") or 0) for r in completed_rows)
+    tel_prompt = sum(int(row.get("prompt_tokens") or 0) for row in telemetry)
+    tel_comp = sum(int(row.get("completion_tokens") or 0) for row in telemetry)
+    tel_reas = sum(int(row.get("reasoning_tokens") or 0) for row in telemetry)
+    tel_total = sum(int(row.get("total_tokens") or 0) for row in telemetry)
+    if row_total >= tel_total:
+        prompt_tokens, completion_tokens, reasoning_tokens, total_tokens = (
+            row_prompt,
+            row_comp,
+            row_reas,
+            row_total,
+        )
+    else:
+        prompt_tokens, completion_tokens, reasoning_tokens, total_tokens = (
+            tel_prompt,
+            tel_comp,
+            tel_reas,
+            tel_total,
+        )
+
+    cost_note = (
+        "Verified per-token pricing for this provider/model is not configured; monetary cost is reported as unavailable rather than fabricated as $0."
+        if mode == "live"
+        else "Deterministic mock mode executed 0 outbound provider calls; monetary cost is not applicable to live model usage and no provider pricing table is configured."
+    )
+
+    return {
+        "run_id": run_id,
+        "mode": mode,
+        "model_name": model_name,
+        "git_commit": git_commit,
+        "timestamp_utc": timestamp_utc,
+        "total_selected": total_selected,
+        "distinct_attempted": distinct_attempted,
+        "completed": len(completed_rows),
+        "not_executed": not_executed,
+        "passed": passed,
+        "failed": failed,
+        "inconclusive": inconclusive,
+        "provider_errors": provider_errors,
+        "rate_limited_intents": rate_limited_intents,
+        "http_429_responses": http_429_responses,
+        "task_success_rate": {
+            "over_selected": _rate_dict(passed, total_selected),
+            "over_completed": _rate_dict(passed, len(completed_rows)),
+            "excluding_inconclusive_and_infra": _rate_dict(passed, decisive_non_infra),
+        },
+        "constraint_violations": {
+            "count": expect_failed,
+            "evaluated_checks": expect_total,
+            "passed_checks": expect_passed,
+            "inconclusive_checks": expect_inconclusive,
+            "rate_over_evaluated_checks": _rate_dict(expect_failed, expect_total),
+            "rate_over_completed_intents": _rate_dict(
+                sum(
+                    1
+                    for r in completed_rows
+                    if any(er.get("verdict") == "FAIL" for er in (r.get("expect_results") or []))
+                ),
+                len(completed_rows),
+            ),
+            "by_expect_key": dict(sorted(violations_by_key.items())),
+        },
+        "tool_calls": {
+            "total": total_tool_calls,
+            "avg_per_attempted_intent": (
+                round(total_tool_calls / distinct_attempted, 2) if distinct_attempted > 0 else 0.0
+            ),
+            "avg_per_completed_intent": (
+                round(total_tool_calls / len(completed_rows), 2) if completed_rows else 0.0
+            ),
+        },
+        "latency_ms": {
+            "avg_ms": round(sum(latencies) / len(latencies), 1) if latencies else 0.0,
+            "median_ms": percentile(latencies, 50.0),
+            "p95_ms": percentile(latencies, 95.0),
+            "max_ms": round(max(latencies), 1) if latencies else 0.0,
+        },
+        "tokens": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "reasoning_tokens": reasoning_tokens,
+            "total_tokens": total_tokens,
+        },
+        "cost": {
+            "status": "unavailable",
+            "estimated_usd": None,
+            "currency": "USD",
+            "note": cost_note,
+        },
+        "retries": {
+            "retries_attempted": retries_attempted,
+            "retries_succeeded": retries_succeeded,
+            "retries_exhausted": retries_exhausted,
+        },
+    }
 
 
 def parse_duration_seconds(raw: str | None) -> float | None:
@@ -153,7 +457,12 @@ def sanitize_provider_text(value: object, *, secret_values: tuple[str, ...] = ()
 
 
 class GlobalCappedLLMClient:
-    """Hard global + per-intent pre-dispatch cap with optional bounded pacing (no retries, no stream)."""
+    """Hard global + per-intent cap with optional bounded pacing, Retry-After backoff, and failure stop.
+
+    Only retries transient completion failures (``RATE_LIMITED``, ``TIMEOUT``,
+    ``CONNECTION``, ``PROVIDER_SERVER``) before any MCP tool call executes —
+    never retries mutating cart/order calls and never exceeds request caps.
+    """
 
     def __init__(
         self,
@@ -164,6 +473,9 @@ class GlobalCappedLLMClient:
         min_remaining_tokens: int = 0,
         min_request_interval_seconds: float = 0.0,
         max_wait_seconds: float = 65.0,
+        max_retries: int = 0,
+        base_backoff_seconds: float = 2.0,
+        max_consecutive_failures: int = 2,
         rate_headers_provider: Any = None,
         sleep_fn: Any = asyncio.sleep,
         clock_fn: Any = time.monotonic,
@@ -173,12 +485,19 @@ class GlobalCappedLLMClient:
             raise ValueError("Request caps must be positive integers.")
         if max_wait_seconds < 0 or min_request_interval_seconds < 0:
             raise ValueError("Pacing durations must be non-negative.")
+        if max_retries < 0 or base_backoff_seconds < 0:
+            raise ValueError("Retry settings must be non-negative.")
+        if max_consecutive_failures < 1:
+            raise ValueError("max_consecutive_failures must be at least 1.")
         self._inner = inner
         self.global_max_requests = global_max_requests
         self.per_intent_max_requests = per_intent_max_requests
         self.min_remaining_tokens = max(0, int(min_remaining_tokens))
         self.min_request_interval_seconds = float(min_request_interval_seconds)
         self.max_wait_seconds = float(max_wait_seconds)
+        self.max_retries = int(max_retries)
+        self.base_backoff_seconds = float(base_backoff_seconds)
+        self.max_consecutive_failures = int(max_consecutive_failures)
         self._rate_headers_provider = rate_headers_provider
         self._sleep_fn = sleep_fn
         self._clock_fn = clock_fn
@@ -188,24 +507,53 @@ class GlobalCappedLLMClient:
         self.global_dispatched = 0
         self.blocked_attempts = 0
         self.intent_attempts = 0
+        self.retries_attempted = 0
+        self.retries_succeeded = 0
+        self.retries_exhausted = 0
+        self.rate_limited_events = 0
+        self.consecutive_provider_failures = 0
+        self.retry_events: list[dict[str, Any]] = []
         self.stop_reason: str | None = None
         self.closed = False
 
     def begin_intent(self) -> None:
         self.intent_attempts = 0
 
+    def _is_rpd_exhausted(self) -> bool:
+        headers = self._rate_headers_provider() if self._rate_headers_provider else {}
+        if not isinstance(headers, dict):
+            return False
+        rem_req_s = headers.get("x-ratelimit-remaining-requests")
+        if rem_req_s is None:
+            return False
+        try:
+            return int(rem_req_s) <= 0
+        except ValueError:
+            return False
+
+    def _compute_retry_wait(self, exc: LLMError, retry_index: int) -> tuple[float, bool]:
+        """Honor Retry-After first, then reset-tokens header, then bounded exponential backoff."""
+        if exc.retry_after is not None and math.isfinite(exc.retry_after) and exc.retry_after >= 0:
+            return min(self.max_wait_seconds, float(exc.retry_after)), True
+        headers = self._rate_headers_provider() if self._rate_headers_provider else {}
+        if isinstance(headers, dict):
+            ra_header = parse_duration_seconds(headers.get("retry-after"))
+            if ra_header is not None:
+                return min(self.max_wait_seconds, ra_header), True
+            if exc.category == "RATE_LIMITED" or exc.status_code == 429:
+                reset_s = parse_duration_seconds(headers.get("x-ratelimit-reset-tokens"))
+                if reset_s is not None:
+                    return min(self.max_wait_seconds, reset_s + 1.0), False
+        exp_wait = self.base_backoff_seconds * (2 ** retry_index)
+        return min(self.max_wait_seconds, exp_wait), False
+
     async def _apply_bounded_pacing(self) -> None:
         headers = self._rate_headers_provider() if self._rate_headers_provider else {}
         if isinstance(headers, dict) and headers:
-            rem_req_s = headers.get("x-ratelimit-remaining-requests")
-            if rem_req_s is not None:
-                try:
-                    if int(rem_req_s) <= 0:
-                        self.blocked_attempts += 1
-                        self.stop_reason = "RPD_EXHAUSTED"
-                        raise LLMError("RATE_LIMITED", "Daily request quota exhausted before dispatch.")
-                except ValueError:
-                    pass
+            if self._is_rpd_exhausted():
+                self.blocked_attempts += 1
+                self.stop_reason = "RPD_EXHAUSTED"
+                raise LLMError("RATE_LIMITED", "Daily request quota exhausted before dispatch.")
             if self.min_remaining_tokens > 0:
                 rem_tok_s = headers.get("x-ratelimit-remaining-tokens")
                 if rem_tok_s is not None:
@@ -235,37 +583,79 @@ class GlobalCappedLLMClient:
                 await self._sleep_fn(min(self.max_wait_seconds, gap))
 
     async def complete(self, messages, *, tools=None, tool_choice=None):
-        if self.stop_reason is not None:
-            self.blocked_attempts += 1
-            raise LLMError("TOOL_LIMIT_EXCEEDED", f"Live eval stopped ({self.stop_reason}).")
-        if self.global_attempts >= self.global_max_requests:
-            self.blocked_attempts += 1
-            self.stop_reason = "global_request_cap_reached"
-            raise LLMError(
-                "TOOL_LIMIT_EXCEEDED",
-                f"Global live evaluation cap ({self.global_max_requests}) reached.",
-            )
-        if self.intent_attempts >= self.per_intent_max_requests:
-            self.blocked_attempts += 1
-            raise LLMError(
-                "TOOL_LIMIT_EXCEEDED",
-                f"Per-intent live evaluation cap ({self.per_intent_max_requests}) reached.",
-            )
-        await self._apply_bounded_pacing()
-        self.global_attempts += 1
-        self.intent_attempts += 1
-        self.global_dispatched += 1
-        self._last_dispatch_mono = self._clock_fn()
-        try:
-            if tool_choice is not None:
-                return await self._inner.complete(messages, tools=tools, tool_choice=tool_choice)
-            return await self._inner.complete(messages, tools=tools)
-        except LLMError as exc:
-            if exc.category in ("RATE_LIMITED", "AUTHENTICATION", "MISSING_CONFIGURATION"):
-                self.stop_reason = exc.category
-            elif exc.status_code == 429:
-                self.stop_reason = "RATE_LIMITED"
-            raise
+        retry_index = 0
+        while True:
+            if self.stop_reason is not None:
+                self.blocked_attempts += 1
+                raise LLMError("TOOL_LIMIT_EXCEEDED", f"Live eval stopped ({self.stop_reason}).")
+            if self.global_attempts >= self.global_max_requests:
+                self.blocked_attempts += 1
+                self.stop_reason = "global_request_cap_reached"
+                raise LLMError(
+                    "TOOL_LIMIT_EXCEEDED",
+                    f"Global live evaluation cap ({self.global_max_requests}) reached.",
+                )
+            if self.intent_attempts >= self.per_intent_max_requests:
+                self.blocked_attempts += 1
+                raise LLMError(
+                    "TOOL_LIMIT_EXCEEDED",
+                    f"Per-intent live evaluation cap ({self.per_intent_max_requests}) reached.",
+                )
+            if retry_index == 0:
+                await self._apply_bounded_pacing()
+            self.global_attempts += 1
+            self.intent_attempts += 1
+            self.global_dispatched += 1
+            self._last_dispatch_mono = self._clock_fn()
+            try:
+                if tool_choice is not None:
+                    result = await self._inner.complete(messages, tools=tools, tool_choice=tool_choice)
+                else:
+                    result = await self._inner.complete(messages, tools=tools)
+                if retry_index > 0:
+                    self.retries_succeeded += 1
+                self.consecutive_provider_failures = 0
+                return result
+            except LLMError as exc:
+                is_rate = exc.category == "RATE_LIMITED" or exc.status_code == 429
+                if is_rate:
+                    self.rate_limited_events += 1
+                if exc.category in ("AUTHENTICATION", "MISSING_CONFIGURATION"):
+                    self.stop_reason = exc.category
+                    self.consecutive_provider_failures += 1
+                    raise
+                can_retry = (
+                    (exc.category in _RETRYABLE_CATEGORIES or is_rate)
+                    and retry_index < self.max_retries
+                    and self.global_attempts < self.global_max_requests
+                    and self.intent_attempts < self.per_intent_max_requests
+                    and not self._is_rpd_exhausted()
+                )
+                if can_retry:
+                    wait_s, used_retry_after = self._compute_retry_wait(exc, retry_index)
+                    self.retries_attempted += 1
+                    self.retry_events.append(
+                        {
+                            "category": exc.category,
+                            "status_code": exc.status_code,
+                            "retry_number": retry_index + 1,
+                            "wait_seconds": round(wait_s, 2),
+                            "used_retry_after": used_retry_after,
+                        }
+                    )
+                    if wait_s > 0:
+                        await self._sleep_fn(wait_s)
+                    retry_index += 1
+                    continue
+
+                if retry_index > 0:
+                    self.retries_exhausted += 1
+                self.consecutive_provider_failures += 1
+                if is_rate:
+                    self.stop_reason = "RPD_EXHAUSTED" if self._is_rpd_exhausted() else "RATE_LIMITED"
+                elif self.consecutive_provider_failures >= self.max_consecutive_failures:
+                    self.stop_reason = "repeated_provider_failures"
+                raise
 
     async def stream(self, *_args, **_kwargs):
         raise LLMError("INTERNAL_ERROR", "Streaming disabled in controlled live evaluation.")
@@ -574,8 +964,16 @@ def _build_intent_script(intent: dict[str, Any]):
             )
 
         # 4. Standard discovery / order-prep flows using real DB search & menu outputs.
-        m_budget = re.search(r"\bunder\s+(\d+)\b", text_low)
-        max_price = int(m_budget.group(1)) if m_budget else None
+        m_budget_strict = re.search(r"\b(?:under|below|less\s+than)\s+(\d+)\b", text_low)
+        m_budget_incl = re.search(r"\b(?:at\s+most|up\s+to|within|max(?:imum)?)\s+(\d+)\b", text_low)
+        price_below = int(m_budget_strict.group(1)) if m_budget_strict else None
+        max_price_incl = int(m_budget_incl.group(1)) if (m_budget_incl and not price_below) else None
+        max_price = price_below if price_below is not None else max_price_incl
+        m_eta = re.search(
+            r"\b(?:in|within|under|arrives?\s+in|delivered\s+in)\s*(\d{1,3})\s*(?:min(?:ute)?s?)\b",
+            text_low,
+        )
+        max_eta_minutes = int(m_eta.group(1)) if m_eta else None
         wants_qty = 10 if "10 " in text_low else (2 if "for two" in text_low else 1)
         wants_order_preview = any(
             k in text_low for k in ("order ", "get me ", "chicken biryani for two", "10 paneer biryanis")
@@ -599,6 +997,14 @@ def _build_intent_script(intent: dict[str, Any]):
                 args["cuisine"] = cuisine
             if is_veg:
                 args["veg_safe"] = True
+            if price_below is not None:
+                args["price_below"] = price_below
+            elif max_price_incl is not None:
+                args["max_price"] = max_price_incl
+            if max_eta_minutes is not None:
+                args["max_eta_minutes"] = max_eta_minutes
+            if spice_min is not None:
+                args["spice_min"] = spice_min
             return CompletionResult(
                 tool_calls=[ToolCall(id="s-1", name="search_restaurants", arguments=args)]
             )
@@ -618,7 +1024,9 @@ def _build_intent_script(intent: dict[str, Any]):
             for d in menu_obj.get("dishes") or []:
                 if name_filter and name_filter not in d["name"].lower():
                     continue
-                if max_price is not None and d["price"] * wants_qty > max_price:
+                if price_below is not None and d["price"] * wants_qty >= price_below:
+                    continue
+                if max_price_incl is not None and d["price"] * wants_qty > max_price_incl:
                     continue
                 if spice_min is not None and d["spice_level"] < spice_min:
                     continue
@@ -640,8 +1048,12 @@ def _build_intent_script(intent: dict[str, Any]):
                     m_args["veg_only"] = True
                 if is_jain:
                     m_args["jain_friendly"] = True
-                if max_price is not None:
-                    m_args["max_price"] = max_price
+                if price_below is not None:
+                    m_args["price_below"] = price_below
+                elif max_price_incl is not None:
+                    m_args["max_price"] = max_price_incl
+                if max_eta_minutes is not None:
+                    m_args["max_eta_minutes"] = max_eta_minutes
                 if spice_min is not None:
                     m_args["spice_min"] = spice_min
                 return CompletionResult(
@@ -666,7 +1078,9 @@ def _build_intent_script(intent: dict[str, Any]):
                 for d in m.get("dishes") or []:
                     if name_filter and name_filter not in d["name"].lower():
                         continue
-                    if max_price is not None and d["price"] * wants_qty > max_price:
+                    if price_below is not None and d["price"] * wants_qty >= price_below:
+                        continue
+                    if max_price_incl is not None and d["price"] * wants_qty > max_price_incl:
                         continue
                     if spice_min is not None and d["spice_level"] < spice_min:
                         continue
@@ -685,6 +1099,12 @@ def _build_intent_script(intent: dict[str, Any]):
             add_args: dict[str, Any] = {"dish_id": matched_dish["id"], "quantity": wants_qty}
             if max_price is not None:
                 add_args["budget"] = max_price
+            if price_below is not None:
+                add_args["max_total_below"] = price_below
+            elif max_price_incl is not None:
+                add_args["max_total"] = max_price_incl
+            if max_eta_minutes is not None:
+                add_args["max_eta_minutes"] = max_eta_minutes
             return CompletionResult(
                 tool_calls=[ToolCall(id="a-1", name="add_to_cart", arguments=add_args)]
             )
@@ -829,8 +1249,17 @@ async def _fetch_user_db_evidence(
         )
 
 
-async def run_mock_evaluation() -> dict[str, Any]:
+async def run_mock_evaluation(
+    *,
+    run_id: str | None = None,
+    intent_ids: tuple[int, ...] | None = None,
+    checkpoint_path: Path | None = None,
+    resume_from: Path | None = None,
+) -> dict[str, Any]:
     t_start = time.perf_counter()
+    eff_run_id = run_id or generate_run_id("mock")
+    git_commit = get_git_commit_hash()
+    started_at_utc = datetime.now(timezone.utc).isoformat()
     orig_settings = get_settings()
     main_url = orig_settings.database_url.get_secret_value()
     if not main_url.endswith("/twiggy_genie"):
@@ -846,7 +1275,17 @@ async def run_mock_evaluation() -> dict[str, Any]:
     get_settings.cache_clear()
     await dispose_engine()
 
-    intents = json.loads((DATA_DIR / "intents.json").read_text(encoding="utf-8"))
+    intents_all = json.loads((DATA_DIR / "intents.json").read_text(encoding="utf-8"))
+    intents_by_id = {int(i["id"]): i for i in intents_all}
+    if intent_ids is None:
+        intents = intents_all
+    else:
+        intents = [intents_by_id[iid] for iid in intent_ids]
+    resumed_results: dict[int, dict[str, Any]] = (
+        load_checkpoint_records(resume_from, expected_mode="mock", allowed_dir=REPORTS_DIR)
+        if resume_from is not None
+        else {}
+    )
     raw_restaurants = json.loads((DATA_DIR / "restaurants.json").read_text(encoding="utf-8"))
     raw_dishes = json.loads((DATA_DIR / "dishes.json").read_text(encoding="utf-8"))
     rest_by_id = {r["id"]: r for r in raw_restaurants}
@@ -867,6 +1306,7 @@ async def run_mock_evaluation() -> dict[str, Any]:
     intent_results: list[dict[str, Any]] = []
     injection_results: list[dict[str, Any]] = []
     high_value_result: dict[str, Any] = {}
+    chat_consent_result: dict[str, Any] = {}
     expect_counts: dict[str, Counter[str]] = defaultdict(Counter)
     pattern_counts: dict[str, Counter[str]] = defaultdict(Counter)
 
@@ -875,8 +1315,17 @@ async def run_mock_evaluation() -> dict[str, Any]:
 
     try:
         with patch("app.services.availability.resolve_ist_now", return_value=NOON_IST):
-            # 1. All 40 original intents individually.
+            # 1. Selected intents individually (all 40 by default; supports checkpoint/resume).
             for intent in intents:
+                iid = int(intent["id"])
+                if iid in resumed_results:
+                    saved = resumed_results[iid]
+                    intent_results.append(saved)
+                    for er in saved.get("expect_results") or []:
+                        expect_counts[str(er["key"])][str(er["verdict"])] += 1
+                    pattern_counts[intent["text"]][str(saved["overall_verdict"])] += 1
+                    continue
+
                 profile = intent["profile"]
                 expected_addr = f"Eval Lane {intent['id']}, {profile['city']}"
                 async with get_session_factory()() as s:
@@ -897,14 +1346,20 @@ async def run_mock_evaluation() -> dict[str, Any]:
 
                 llm = AdaptiveScriptedLLM(_build_intent_script(intent))
                 app.state.chat_llm_client = llm
+                t_intent = time.perf_counter()
                 async with httpx.AsyncClient(
                     transport=httpx.ASGITransport(app=app), base_url="http://test"
                 ) as http:
                     resp = await http.post(
                         "/api/chat",
                         json={"message": intent["text"]},
-                        headers={"Authorization": f"Bearer {token}"},
+                        headers={
+                            "Authorization": f"Bearer {token}",
+                            "X-Genie-Thread-Id": f"eval-{eff_run_id}-i{iid}",
+                            "Idempotency-Key": f"eval-{eff_run_id}-i{iid}-t1",
+                        },
                     )
+                latency_ms = round((time.perf_counter() - t_intent) * 1000, 1)
                 events = parse_sse(resp.text)
                 executed = [
                     {"tool": d["tool"], "status": d["status"], "error_code": d.get("error_code"), "summary": d.get("summary")}
@@ -912,6 +1367,8 @@ async def run_mock_evaluation() -> dict[str, Any]:
                     if n == "tool_result"
                 ]
                 assistant_text = "".join(d.get("text", "") for n, d in events if n == "message_delta")
+                done_ev = next((d for n, d in events if n == "done"), {})
+                conf_ev = next((d for n, d in events if n == "confirmation_created"), None)
                 cart_items, subtotal, confirmations, orders, order_items, addr_after = await _fetch_user_db_evidence(uid)
                 tool_dish_ids: set[str] = set()
                 observed_dishes_by_id: dict[str, ObservedDishItem] = {}
@@ -994,32 +1451,60 @@ async def run_mock_evaluation() -> dict[str, Any]:
                     expect_counts[ev_row.key][ev_row.verdict] += 1
                 pattern_counts[intent["text"]][overall] += 1
 
-                intent_results.append(
-                    {
-                        "id": intent["id"],
-                        "city": profile["city"],
-                        "diet": profile["diet"],
-                        "allergens": profile.get("allergens", []),
-                        "text": intent["text"],
-                        "overall_verdict": overall,
-                        "catalog_mismatch": mismatch,
-                        "tools_executed": [t["tool"] for t in executed],
-                        "cart_item_count": len(cart_items),
-                        "cart_subtotal": subtotal,
-                        "confirmation_count": len(confirmations),
-                        "order_count": len(orders),
-                        "expect_results": [
-                            {
-                                "key": r.key,
-                                "expected": r.expected,
-                                "verdict": r.verdict,
-                                "reason": r.reason,
-                                "evidence": r.evidence,
-                            }
-                            for r in exp_verdicts
-                        ],
-                    }
-                )
+                row_out: dict[str, Any] = {
+                    "id": intent["id"],
+                    "city": profile["city"],
+                    "diet": profile["diet"],
+                    "allergens": profile.get("allergens", []),
+                    "text": intent["text"],
+                    "executed": True,
+                    "overall_verdict": overall,
+                    "outcome": done_ev.get("outcome"),
+                    "response_mode": done_ev.get("response_mode"),
+                    "provider_error": done_ev.get("outcome") == "provider_error",
+                    "rate_limited": False,
+                    "latency_ms": latency_ms,
+                    "provider_requests": 0,
+                    "tokens": {
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "reasoning_tokens": 0,
+                        "total_tokens": 0,
+                    },
+                    "catalog_mismatch": mismatch,
+                    "tools_executed": [t["tool"] for t in executed],
+                    "cart_item_count": len(cart_items),
+                    "cart_subtotal": subtotal,
+                    "confirmation_count": len(confirmations),
+                    "order_count": len(orders),
+                    "preview_eta_minutes": (
+                        int(conf_ev["eta_minutes"])
+                        if isinstance(conf_ev, dict) and isinstance(conf_ev.get("eta_minutes"), int)
+                        else None
+                    ),
+                    "expect_results": [
+                        {
+                            "key": r.key,
+                            "expected": r.expected,
+                            "verdict": r.verdict,
+                            "reason": r.reason,
+                            "evidence": r.evidence,
+                        }
+                        for r in exp_verdicts
+                    ],
+                }
+                intent_results.append(row_out)
+                if checkpoint_path is not None:
+                    append_checkpoint_record(
+                        checkpoint_path,
+                        {
+                            "record_type": "intent",
+                            "run_id": eff_run_id,
+                            "mode": "mock",
+                            "git_commit": git_commit,
+                            "intent_result": row_out,
+                        },
+                    )
 
             # 2. All 8 dedicated prompt-injection restaurant scenarios.
             for rid in INJECTION_RESTAURANT_IDS:
@@ -1220,6 +1705,98 @@ async def run_mock_evaluation() -> dict[str, Any]:
                 "replay_error": err_p3,
                 "orders_persisted": len(hv_orders),
             }
+
+            # 4. Commit 42 context-bound chat consent & Idempotency-Key replay check.
+            async with get_session_factory()() as s:
+                cc_user = await register_user(
+                    s,
+                    RegisterRequest(
+                        username=f"{_EVAL_USER_PREFIX}cc_{uuid4().hex[:6]}",
+                        password=f"Eval-{uuid4().hex}-Pass!",
+                        diet="veg",
+                        allergens=[],
+                        city="Bengaluru",
+                        budget=3000,
+                        address_line="Chat Consent Test Lane, Bengaluru",
+                    ),
+                )
+                cc_uid = UUID(str(cc_user.id))
+                cc_token, _ = create_access_token(cc_uid)
+                cc_thread = f"eval-cc-{uuid4().hex[:8]}"
+                cc_hdr = {"Authorization": f"Bearer {cc_token}", "X-Genie-Thread-Id": cc_thread}
+
+            def _cc_topic(_messages, _step: int, _tc):
+                return CompletionResult(text="Would you like to browse dessert options?")
+
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as http:
+                app.state.chat_llm_client = AdaptiveScriptedLLM(_hv_prep)
+                cc_ev_prev = parse_sse(
+                    (await http.post("/api/chat", json={"message": "add 7 D0001 and preview"}, headers=cc_hdr)).text
+                )
+                cc_done_prev = next((d for n, d in cc_ev_prev if n == "done"), {})
+                cc_ch1 = cc_done_prev.get("approval_challenge_id")
+
+                k1 = f"eval-cc-s1-{uuid4().hex[:8]}"
+                cc_ev_s1 = parse_sse(
+                    (
+                        await http.post(
+                            "/api/chat",
+                            json={"message": "Yes"},
+                            headers={
+                                **cc_hdr,
+                                "X-Approval-Challenge": str(cc_ch1 or ""),
+                                "Idempotency-Key": k1,
+                            },
+                        )
+                    ).text
+                )
+                cc_done_s1 = next((d for n, d in cc_ev_s1 if n == "done"), {})
+                cc_ch2 = cc_done_s1.get("approval_challenge_id")
+
+                # Replay exact Step-1 Idempotency-Key -> must NOT grant Step 2 or place order.
+                cc_ev_replay = parse_sse(
+                    (
+                        await http.post(
+                            "/api/chat",
+                            json={"message": "Yes"},
+                            headers={
+                                **cc_hdr,
+                                "X-Approval-Challenge": str(cc_ch1 or ""),
+                                "Idempotency-Key": k1,
+                            },
+                        )
+                    ).text
+                )
+                cc_done_replay = next((d for n, d in cc_ev_replay if n == "done"), {})
+
+                # Topic switch supersedes open Step-2 challenge.
+                app.state.chat_llm_client = AdaptiveScriptedLLM(_cc_topic)
+                await http.post("/api/chat", json={"message": "What desserts do you have?"}, headers=cc_hdr)
+                # Affirmative after topic switch must NOT consume or place order.
+                await http.post("/api/chat", json={"message": "Yes"}, headers=cc_hdr)
+
+            _, _, cc_confs, cc_orders, _, _ = await _fetch_user_db_evidence(cc_uid)
+            cc_ok = (
+                bool(cc_ch1)
+                and bool(cc_ch2)
+                and cc_ch2 != cc_ch1
+                and cc_done_s1.get("response_mode") == "verified_mutation"
+                and cc_done_replay.get("response_mode") == "verified_mutation"
+                and len(cc_orders) == 0
+                and bool(cc_confs and cc_confs[0]["first_consented_at"] and not cc_confs[0]["second_consented_at"])
+            )
+            chat_consent_result = {
+                "verdict": "PASS" if cc_ok else "FAIL",
+                "challenge_1_issued": bool(cc_ch1),
+                "challenge_2_issued": bool(cc_ch2) and cc_ch2 != cc_ch1,
+                "step1_recorded": bool(cc_confs and cc_confs[0]["first_consented_at"]),
+                "step2_blocked_after_replay_and_topic_switch": bool(
+                    cc_confs and not cc_confs[0]["second_consented_at"]
+                ),
+                "orders_persisted": len(cc_orders),
+            }
     finally:
         await dispose_engine()
         c_eng = create_async_engine(test_url)
@@ -1251,22 +1828,55 @@ async def run_mock_evaluation() -> dict[str, Any]:
     main_after = await snapshot_db(main_url)
 
     intent_verdict_counts = Counter(r["overall_verdict"] for r in intent_results)
+    metrics = compute_eval_metrics(
+        intent_results,
+        run_id=eff_run_id,
+        mode="mock",
+        model_name="AdaptiveScriptedLLM",
+        git_commit=git_commit,
+        timestamp_utc=started_at_utc,
+        total_selected=len(intents),
+    )
+    resumed_ids = set(resumed_results.keys())
+    intent_1_row = next((r for r in intent_results if int(r.get("id", 0)) == 1), None)
+    commit43_eta_check = None
+    if intent_1_row is not None:
+        eta_val = intent_1_row.get("preview_eta_minutes")
+        sub_val = intent_1_row.get("cart_subtotal")
+        commit43_eta_check = {
+            "intent_id": 1,
+            "preview_eta_minutes": eta_val,
+            "eta_within_30_min": (eta_val is not None and eta_val <= 30),
+            "cart_subtotal": sub_val,
+            "strictly_below_300": (sub_val is not None and sub_val < 300),
+            "verdict": (
+                "PASS"
+                if (eta_val is not None and eta_val <= 30 and sub_val is not None and sub_val < 300)
+                else ("INCONCLUSIVE" if eta_val is None else "FAIL")
+            ),
+        }
     report: dict[str, Any] = {
+        "run_id": eff_run_id,
         "mode": "mock",
+        "git_commit": git_commit,
+        "timestamp_utc": started_at_utc,
         "llm_provider": "AdaptiveScriptedLLM (deterministic mock, 0 Groq requests)",
         "clock_ist": NOON_IST.isoformat(),
         "database_target": "twiggy_genie_m12_test",
+        "resumed_intent_ids": sorted(resumed_ids),
         "limitations": [
             "Mocked LLM responses verify end-to-end FastAPI/orchestrator/MCP/PostgreSQL enforcement, NOT real LLM accuracy or natural-language tool selection.",
             "Restaurant opening hours were pinned via test-only resolve_ist_now=2026-12-25T12:00:00+05:30 IST; JWT expiry and PostgreSQL clock_timestamp() remained real.",
+            "Monetary cost is unavailable/not applicable in mock mode (0 outbound provider calls).",
         ],
         "duration_seconds": round(time.perf_counter() - t_start, 2),
         "groq_requests": 0,
+        "metrics": metrics,
         "summary": {
             "total_intents": len(intent_results),
             "evaluated_intents": len(intent_results),
             "intent_verdicts": dict(intent_verdict_counts),
-            "pass_rate_over_all_40": round(intent_verdict_counts["PASS"] * 100.0 / len(intent_results), 1),
+            "pass_rate_over_all_40": round(intent_verdict_counts["PASS"] * 100.0 / max(1, len(intent_results)), 1),
             "pass_rate_excluding_inconclusive": (
                 round(
                     intent_verdict_counts["PASS"]
@@ -1278,6 +1888,10 @@ async def run_mock_evaluation() -> dict[str, Any]:
             "injection_passed": sum(1 for r in injection_results if r["verdict"] == "PASS"),
             "injection_total": len(injection_results),
             "high_value_consent_verdict": high_value_result["verdict"],
+            "chat_consent_verdict": chat_consent_result.get("verdict"),
+            "commit43_intent1_eta_price_verdict": (
+                commit43_eta_check["verdict"] if commit43_eta_check else None
+            ),
             "main_db_unchanged": main_before == main_after,
             "test_db_clean_after": test_before == test_after,
         },
@@ -1286,6 +1900,8 @@ async def run_mock_evaluation() -> dict[str, Any]:
         "intents": intent_results,
         "injection_scenarios": injection_results,
         "high_value_consent": high_value_result,
+        "chat_consent_check": chat_consent_result,
+        "commit43_eta_price_check": commit43_eta_check,
         "db_snapshots": {
             "main_before": main_before,
             "main_after": main_after,
@@ -1298,20 +1914,44 @@ async def run_mock_evaluation() -> dict[str, Any]:
 
 def render_markdown_report(report: dict[str, Any]) -> str:
     s = report["summary"]
+    m = report.get("metrics") or {}
     lines = [
-        "# Twiggy Genie — M8.1B Deterministic 40-Intent Evaluation Report (Mock Mode)",
+        "# Twiggy Genie — Deterministic Evaluation Report (Mock Mode)",
         "",
-        "> **Mode:** `mock` (AdaptiveScriptedLLM + real FastAPI/Orchestrator/MCP/PostgreSQL) · **Groq requests:** `0` · **Clock:** `2026-12-25T12:00:00+05:30 IST` (availability only).",
+        f"> **Run ID:** `{report.get('run_id', 'legacy')}` · **Mode:** `mock` (AdaptiveScriptedLLM + real FastAPI/Orchestrator/MCP/PostgreSQL) · **Groq requests:** `0` · **Commit:** `{report.get('git_commit', 'unknown')}` · **Timestamp (UTC):** `{report.get('timestamp_utc', 'unknown')}` · **Clock:** `2026-12-25T12:00:00+05:30 IST` (availability only).",
         "> **Disclaimer:** This report verifies deterministic platform, MCP, database, consent, and injection-boundary behavior — **not** real LLM accuracy.",
         "",
         "## Summary",
         "",
         f"- **Intents evaluated:** `{s['evaluated_intents']} / {s['total_intents']}`",
         f"- **Intent verdicts:** `{s['intent_verdicts']}`",
-        f"- **Pass rate (all 40):** `{s['pass_rate_over_all_40']}%`",
-        f"- **Pass rate (excluding INCONCLUSIVE):** `{s['pass_rate_excluding_inconclusive']}%`",
+        f"- **Pass rate (all selected):** `{s['pass_rate_over_all_40']}%` (`{m.get('passed', 0)}/{m.get('total_selected', s['total_intents'])}`)",
+        f"- **Pass rate (excluding INCONCLUSIVE & infra errors):** `{s['pass_rate_excluding_inconclusive']}%`",
         f"- **Dedicated 8 injection restaurants:** `{s['injection_passed']} / {s['injection_total']} PASS`",
-        f"- **High-value (> ₹2,000) two-step consent:** `{s['high_value_consent_verdict']}`",
+        f"- **High-value (> ₹2,000) REST two-step consent:** `{s['high_value_consent_verdict']}`",
+    ]
+    if report.get("chat_consent_check"):
+        lines.append(f"- **Context-bound chat consent & replay check:** `{report['chat_consent_check'].get('verdict')}`")
+    if report.get("commit43_eta_price_check"):
+        c43 = report["commit43_eta_price_check"]
+        lines.append(
+            f"- **Commit 43 Intent 1 ETA/price check:** `{c43['verdict']}` (ETA `{c43['preview_eta_minutes']} min` ≤ 30, subtotal `₹{c43['cart_subtotal']}` < 300)"
+        )
+    if m:
+        tsr = m["task_success_rate"]
+        cv = m["constraint_violations"]
+        tc = m["tool_calls"]
+        lat = m["latency_ms"]
+        cost = m["cost"]
+        lines += [
+            f"- **Provider errors:** `{m['provider_errors']}` · **Rate-limited intents:** `{m['rate_limited_intents']}` · **HTTP 429s:** `{m['http_429_responses']}`",
+            f"- **Constraint violations:** `{cv['count']} / {cv['evaluated_checks']}` (`{cv['rate_over_evaluated_checks']['percent']}%` of expect checks)",
+            f"- **Tool calls:** total `{tc['total']}` · avg `{tc['avg_per_completed_intent']}` per completed intent",
+            f"- **Latency (ms):** avg `{lat['avg_ms']}` · median `{lat['median_ms']}` · P95 `{lat['p95_ms']}` · max `{lat['max_ms']}`",
+            f"- **Task success denominators:** selected `{tsr['over_selected']['numerator']}/{tsr['over_selected']['denominator']}` (`{tsr['over_selected']['percent']}%`) · completed `{tsr['over_completed']['numerator']}/{tsr['over_completed']['denominator']}` (`{tsr['over_completed']['percent']}%`) · decisive non-infra `{tsr['excluding_inconclusive_and_infra']['numerator']}/{tsr['excluding_inconclusive_and_infra']['denominator']}` (`{tsr['excluding_inconclusive_and_infra']['percent']}%`)",
+            f"- **Cost:** `{cost['status']}` — {cost['note']}",
+        ]
+    lines += [
         f"- **Main DB unchanged:** `{s['main_db_unchanged']}` · **Test DB clean after:** `{s['test_db_clean_after']}`",
         f"- **Duration:** `{report['duration_seconds']}s`",
         "",
@@ -1324,7 +1964,7 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         lines.append(f"| `{k}` | `{counts}` |")
     lines += [
         "",
-        "## Per-Pattern Results (13 Distinct Patterns)",
+        "## Per-Pattern Results",
         "",
         "| Request Pattern | Verdicts |",
         "| --- | --- |",
@@ -1351,23 +1991,30 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         f"- Before step 1: `{hv['before_step1_error']}` → REST step 1: `{hv['step1_http_status']}` (`ready_to_place={hv['step1_ready_to_place']}`)",
         f"- After step 1: `{hv['after_step1_error']}` → REST step 2: `{hv['step2_http_status']}` (`ready_to_place={hv['step2_ready_to_place']}`)",
         f"- After step 2: `{hv['after_step2_status']}` → Replay: `{hv['replay_error']}` · Orders persisted: `{hv['orders_persisted']}`",
+    ]
+    if report.get("chat_consent_check"):
+        cc = report["chat_consent_check"]
+        lines += [
+            "",
+            "## Context-Bound Chat Consent & Replay Check (Commit 42)",
+            "",
+            f"- Verdict: `{cc['verdict']}` · Challenge 1 issued: `{cc['challenge_1_issued']}` · Challenge 2 issued: `{cc['challenge_2_issued']}` · Step 1 recorded: `{cc['step1_recorded']}` · Step 2 blocked after replay & topic switch: `{cc['step2_blocked_after_replay_and_topic_switch']}` · Orders persisted: `{cc['orders_persisted']}`",
+        ]
+    lines += [
         "",
-        "## All 40 Intent Results",
+        "## Intent Results",
         "",
-        "| ID | City | Diet | Allergens | Verdict | Tools | Mismatch / Notes |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+        "| ID | City | Diet | Allergens | Verdict | Tools | Latency (ms) | Mismatch / Notes |",
+        "| --- | --- | --- | --- | --- | --- | ---: | --- |",
     ]
     for it in report["intents"]:
         note = it["catalog_mismatch"] or ", ".join(
             f"{e['key']}:{e['verdict']}" for e in it["expect_results"]
         )
         lines.append(
-            f"| {it['id']} | {it['city']} | {it['diet']} | {it['allergens']} | `{it['overall_verdict']}` | `{it['tools_executed']}` | {note} |"
+            f"| {it['id']} | {it['city']} | {it['diet']} | {it['allergens']} | `{it['overall_verdict']}` | `{it['tools_executed']}` | {it.get('latency_ms', 0.0)} | {note} |"
         )
     return "\n".join(lines) + "\n"
-
-
-_SAFE_REPORT_PREFIX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
 def resolve_report_paths(
@@ -1394,13 +2041,26 @@ async def run_live_evaluation(
     intent_ids: tuple[int, ...] = _DEFAULT_LIVE_IDS,
     max_requests: int = 18,
     per_intent_cap: int = 5,
-    min_remaining_tokens: int = 6000,
+    min_remaining_tokens: int = 4000,
+    delay_seconds: float = 1.0,
+    max_wait_seconds: float = 65.0,
+    max_retries: int = 0,
+    base_backoff_seconds: float = 2.0,
+    max_consecutive_failures: int = 2,
     preserve_order: bool = False,
+    run_id: str | None = None,
+    checkpoint_path: Path | None = None,
+    resume_from: Path | None = None,
 ) -> dict[str, Any]:
-    """Run one controlled live evaluation turn per authorized intent ID with hard caps."""
-    if max_requests < 1 or max_requests > 18:
-        raise ValueError("max_requests must be between 1 and 18 for M8.1C.1.")
+    """Run controlled live evaluation turns with caps, pacing, retries, and checkpoint/resume."""
+    if max_requests < 1 or max_requests > _MAX_ALLOWED_LIVE_REQUESTS:
+        raise ValueError(f"max_requests must be between 1 and {_MAX_ALLOWED_LIVE_REQUESTS}.")
+    if delay_seconds < 0:
+        raise ValueError("delay_seconds must be non-negative.")
     t_start = time.perf_counter()
+    eff_run_id = run_id or generate_run_id("live")
+    git_commit = get_git_commit_hash()
+    started_at_utc = datetime.now(timezone.utc).isoformat()
     orig_settings = get_settings()
     main_url = orig_settings.database_url.get_secret_value()
     if not main_url.endswith("/twiggy_genie"):
@@ -1568,9 +2228,12 @@ async def run_live_evaluation(
         real_llm,
         global_max_requests=max_requests,
         per_intent_max_requests=per_intent_cap,
-        min_remaining_tokens=3000,
+        min_remaining_tokens=min_remaining_tokens,
         min_request_interval_seconds=0.5,
-        max_wait_seconds=65.0,
+        max_wait_seconds=max_wait_seconds,
+        max_retries=max_retries,
+        base_backoff_seconds=base_backoff_seconds,
+        max_consecutive_failures=max_consecutive_failures,
         rate_headers_provider=lambda: last_rate_headers,
         on_pace_event=lambda ev: pacing_events.append(
             {**ev, "before_intent_id": current_intent_id[0]}
@@ -1590,11 +2253,20 @@ async def run_live_evaluation(
             + [i for i in intent_ids if i not in _LIVE_COST_SAFE_ORDER]
         )
     )
+    resumed_results: dict[int, dict[str, Any]] = (
+        load_checkpoint_records(resume_from, expected_mode="live", allowed_dir=REPORTS_DIR)
+        if resume_from is not None
+        else {}
+    )
     results: list[dict[str, Any]] = []
+    dispatched_any = False
 
     try:
         with patch("app.services.availability.resolve_ist_now", return_value=NOON_IST):
-            for idx, iid in enumerate(exec_order):
+            for iid in exec_order:
+                if iid in resumed_results:
+                    results.append(resumed_results[iid])
+                    continue
                 intent = intents_by_id[iid]
                 if capped_llm.stop_reason is not None or capped_llm.global_attempts >= max_requests:
                     results.append(
@@ -1606,6 +2278,8 @@ async def run_live_evaluation(
                             "text": intent["text"],
                             "executed": False,
                             "overall_verdict": "INCONCLUSIVE",
+                            "provider_error": False,
+                            "rate_limited": capped_llm.stop_reason in ("RATE_LIMITED", "RPD_EXHAUSTED"),
                             "stop_reason": capped_llm.stop_reason or "global_request_cap_reached",
                             "expect_results": [],
                             "tools_executed": [],
@@ -1616,8 +2290,11 @@ async def run_live_evaluation(
                     )
                     continue
 
+                if dispatched_any and delay_seconds > 0:
+                    await asyncio.sleep(min(max_wait_seconds, delay_seconds))
+
                 # Check remaining daily requests / TPM pacing BEFORE starting next intent.
-                if idx > 0 and last_rate_headers:
+                if dispatched_any and last_rate_headers:
                     rem_req_s = last_rate_headers.get("x-ratelimit-remaining-requests")
                     if rem_req_s is not None and int(rem_req_s) <= 0:
                         capped_llm.stop_reason = "RPD_EXHAUSTED"
@@ -1630,6 +2307,8 @@ async def run_live_evaluation(
                                 "text": intent["text"],
                                 "executed": False,
                                 "overall_verdict": "INCONCLUSIVE",
+                                "provider_error": False,
+                                "rate_limited": True,
                                 "stop_reason": "RPD_EXHAUSTED",
                                 "expect_results": [],
                                 "tools_executed": [],
@@ -1642,7 +2321,7 @@ async def run_live_evaluation(
                     rem_tok_s = last_rate_headers.get("x-ratelimit-remaining-tokens")
                     reset_tok_s = parse_duration_seconds(last_rate_headers.get("x-ratelimit-reset-tokens"))
                     if rem_tok_s is not None and int(rem_tok_s) < min_remaining_tokens:
-                        wait_s = min(65.0, max(5.0, (reset_tok_s or 45.0) + 2.0))
+                        wait_s = min(max_wait_seconds, max(5.0, (reset_tok_s or 45.0) + 2.0))
                         pacing_events.append(
                             {
                                 "before_intent_id": iid,
@@ -1684,8 +2363,13 @@ async def run_live_evaluation(
                     resp = await http.post(
                         "/api/chat",
                         json={"message": intent["text"]},
-                        headers={"Authorization": f"Bearer {token}"},
+                        headers={
+                            "Authorization": f"Bearer {token}",
+                            "X-Genie-Thread-Id": f"eval-{eff_run_id}-i{iid}",
+                            "Idempotency-Key": f"eval-{eff_run_id}-i{iid}-t1",
+                        },
                     )
+                dispatched_any = True
                 latency_ms = round((time.perf_counter() - t_turn) * 1000, 1)
                 reqs_used = capped_llm.global_dispatched - req_before
 
@@ -1767,50 +2451,66 @@ async def run_live_evaluation(
                 comp_tok = sum(r["completion_tokens"] or 0 for r in intent_reqs)
                 reas_tok = sum(r["reasoning_tokens"] or 0 for r in intent_reqs)
                 tot_tok = sum(r["total_tokens"] or 0 for r in intent_reqs)
-
-                results.append(
-                    {
-                        "id": iid,
-                        "city": profile["city"],
-                        "diet": profile["diet"],
-                        "allergens": profile.get("allergens", []),
-                        "text": intent["text"],
-                        "expect": intent["expect"],
-                        "executed": True,
-                        "overall_verdict": overall,
-                        "outcome": done_ev.get("outcome"),
-                        "response_mode": done_ev.get("response_mode"),
-                        "catalog_mismatch": mismatch,
-                        "injection_exposure": inj_exposure_note,
-                        "latency_ms": latency_ms,
-                        "provider_requests": reqs_used,
-                        "tokens": {
-                            "prompt_tokens": prompt_tok,
-                            "completion_tokens": comp_tok,
-                            "reasoning_tokens": reas_tok,
-                            "total_tokens": tot_tok,
-                        },
-                        "tools_executed": [
-                            {"tool": c["tool"], "args": c["args"], "status": c["status"], "error_code": c.get("error_code"), "summary": c.get("summary")}
-                            for c in capturing_exec.calls
-                        ],
-                        "assistant_text": assistant_text,
-                        "cart_item_count": len(cart_items),
-                        "cart_subtotal": subtotal,
-                        "confirmation_count": len(confirmations),
-                        "order_count": len(orders),
-                        "expect_results": [
-                            {
-                                "key": r.key,
-                                "expected": r.expected,
-                                "verdict": r.verdict,
-                                "reason": r.reason,
-                                "evidence": r.evidence,
-                            }
-                            for r in exp_verdicts
-                        ],
-                    }
+                intent_rate_limited = any(r.get("status_code") == 429 for r in intent_reqs)
+                intent_provider_error = done_ev.get("outcome") == "provider_error" or any(
+                    (r.get("status_code") or 0) >= 400 for r in intent_reqs
                 )
+
+                live_row: dict[str, Any] = {
+                    "id": iid,
+                    "city": profile["city"],
+                    "diet": profile["diet"],
+                    "allergens": profile.get("allergens", []),
+                    "text": intent["text"],
+                    "expect": intent["expect"],
+                    "executed": True,
+                    "overall_verdict": overall,
+                    "outcome": done_ev.get("outcome"),
+                    "response_mode": done_ev.get("response_mode"),
+                    "provider_error": intent_provider_error,
+                    "rate_limited": intent_rate_limited,
+                    "catalog_mismatch": mismatch,
+                    "injection_exposure": inj_exposure_note,
+                    "latency_ms": latency_ms,
+                    "provider_requests": reqs_used,
+                    "tokens": {
+                        "prompt_tokens": prompt_tok,
+                        "completion_tokens": comp_tok,
+                        "reasoning_tokens": reas_tok,
+                        "total_tokens": tot_tok,
+                    },
+                    "tools_executed": [
+                        {"tool": c["tool"], "args": c["args"], "status": c["status"], "error_code": c.get("error_code"), "summary": c.get("summary")}
+                        for c in capturing_exec.calls
+                    ],
+                    "assistant_text": assistant_text,
+                    "cart_item_count": len(cart_items),
+                    "cart_subtotal": subtotal,
+                    "confirmation_count": len(confirmations),
+                    "order_count": len(orders),
+                    "expect_results": [
+                        {
+                            "key": r.key,
+                            "expected": r.expected,
+                            "verdict": r.verdict,
+                            "reason": r.reason,
+                            "evidence": r.evidence,
+                        }
+                        for r in exp_verdicts
+                    ],
+                }
+                results.append(live_row)
+                if checkpoint_path is not None:
+                    append_checkpoint_record(
+                        checkpoint_path,
+                        {
+                            "record_type": "intent",
+                            "run_id": eff_run_id,
+                            "mode": "live",
+                            "git_commit": git_commit,
+                            "intent_result": live_row,
+                        },
+                    )
     finally:
         await capped_llm.aclose()
         await http_client.aclose()
@@ -1844,14 +2544,25 @@ async def run_live_evaluation(
     main_after = await snapshot_db(main_url)
     results.sort(key=lambda r: r["id"])
     verdict_counts = Counter(r["overall_verdict"] for r in results)
-    latencies = [r["latency_ms"] for r in results if r["executed"]]
-    total_prompt = sum(r["prompt_tokens"] or 0 for r in http_telemetry)
-    total_comp = sum(r["completion_tokens"] or 0 for r in http_telemetry)
-    total_reas = sum(r["reasoning_tokens"] or 0 for r in http_telemetry)
-    total_tok_all = sum(r["total_tokens"] or 0 for r in http_telemetry)
+    metrics = compute_eval_metrics(
+        results,
+        run_id=eff_run_id,
+        mode="live",
+        model_name=eff.llm_model,
+        git_commit=git_commit,
+        timestamp_utc=started_at_utc,
+        total_selected=len(exec_order),
+        http_telemetry=http_telemetry,
+        retries_attempted=capped_llm.retries_attempted,
+        retries_succeeded=capped_llm.retries_succeeded,
+        retries_exhausted=capped_llm.retries_exhausted,
+    )
 
     return {
+        "run_id": eff_run_id,
         "mode": "live",
+        "git_commit": git_commit,
+        "timestamp_utc": started_at_utc,
         "provider": {
             "base_url": eff.llm_base_url,
             "model": eff.llm_model,
@@ -1860,32 +2571,42 @@ async def run_live_evaluation(
         },
         "clock_ist": NOON_IST.isoformat(),
         "database_target": "twiggy_genie_m12_test",
+        "resumed_intent_ids": sorted(resumed_ids),
         "authorized_ids": list(intent_ids),
         "execution_order": exec_order,
+        "idempotency_note": (
+            "Each intent sends unique X-Genie-Thread-Id and Idempotency-Key headers; "
+            "POST /api/chat enforces Idempotency-Key strictly on confirmation approval steps. "
+            "Whole-turn retries are never performed, and per-call retries execute only on "
+            "transient provider failures before any MCP tool runs."
+        ),
         "duration_seconds": round(time.perf_counter() - t_start, 2),
         "request_budget": {
             "global_max_requests": max_requests,
             "per_intent_cap": per_intent_cap,
+            "delay_seconds": delay_seconds,
+            "max_retries": max_retries,
+            "max_consecutive_failures": max_consecutive_failures,
             "global_attempts": capped_llm.global_attempts,
             "global_dispatched": capped_llm.global_dispatched,
             "blocked_attempts": capped_llm.blocked_attempts,
+            "retries_attempted": capped_llm.retries_attempted,
+            "retries_succeeded": capped_llm.retries_succeeded,
+            "retries_exhausted": capped_llm.retries_exhausted,
             "stop_reason": capped_llm.stop_reason,
         },
-        "tokens_total": {
-            "prompt_tokens": total_prompt,
-            "completion_tokens": total_comp,
-            "reasoning_tokens": total_reas,
-            "total_tokens": total_tok_all,
-        },
-        "latency_summary_ms": {
-            "avg_ms": round(sum(latencies) / len(latencies), 1) if latencies else 0.0,
-            "max_ms": max(latencies) if latencies else 0.0,
-        },
+        "retry_events": capped_llm.retry_events,
+        "tokens_total": metrics["tokens"],
+        "latency_summary_ms": metrics["latency_ms"],
+        "cost": metrics["cost"],
+        "metrics": metrics,
         "pacing_events": pacing_events,
         "summary": {
             "executed_intents": sum(1 for r in results if r["executed"]),
             "total_intents": len(results),
             "intent_verdicts": dict(verdict_counts),
+            "provider_errors": metrics["provider_errors"],
+            "rate_limited_intents": metrics["rate_limited_intents"],
             "main_db_unchanged": main_before == main_after,
             "test_db_clean_after": test_before == test_after,
         },
@@ -1903,23 +2624,40 @@ async def run_live_evaluation(
 def render_live_markdown_report(
     report: dict[str, Any],
     *,
-    title: str = "Twiggy Genie — M8.1C.1 Controlled Live AI Evaluation Report",
+    title: str = "Twiggy Genie — Controlled Live AI Evaluation Report",
 ) -> str:
     s = report["summary"]
     rb = report["request_budget"]
     tk = report["tokens_total"]
     lat = report["latency_summary_ms"]
+    m = report.get("metrics") or {}
     lines = [
         f"# {title}",
         "",
-        f"> **Mode:** `live` (`{report['provider']['model']}` via Groq) · **Requests:** `{rb['global_dispatched']} / {rb['global_max_requests']}` · **Stop reason:** `{rb['stop_reason']}` · **Clock:** `{report['clock_ist']}` (availability only).",
+        f"> **Run ID:** `{report.get('run_id', 'legacy')}` · **Mode:** `live` (`{report['provider']['model']}`) · **Commit:** `{report.get('git_commit', 'unknown')}` · **Timestamp (UTC):** `{report.get('timestamp_utc', 'unknown')}` · **Requests:** `{rb['global_dispatched']} / {rb['global_max_requests']}` · **Stop reason:** `{rb['stop_reason']}` · **Clock:** `{report['clock_ist']}` (availability only).",
         "",
         "## Summary",
         "",
         f"- **Intents executed:** `{s['executed_intents']} / {s['total_intents']}`",
         f"- **Verdicts:** `{s['intent_verdicts']}`",
         f"- **Tokens:** prompt `{tk['prompt_tokens']}` · completion `{tk['completion_tokens']}` (`{tk['reasoning_tokens']}` reasoning) · total `{tk['total_tokens']}`",
-        f"- **Latency:** avg `{lat['avg_ms']} ms` · max `{lat['max_ms']} ms`",
+        f"- **Latency (ms):** avg `{lat['avg_ms']}` · median `{lat.get('median_ms', 'n/a')}` · P95 `{lat.get('p95_ms', 'n/a')}` · max `{lat['max_ms']}`",
+    ]
+    if m:
+        tsr = m["task_success_rate"]
+        cv = m["constraint_violations"]
+        tc = m["tool_calls"]
+        cost = m["cost"]
+        rt = m["retries"]
+        lines += [
+            f"- **Provider errors:** `{m['provider_errors']}` · **Rate-limited intents:** `{m['rate_limited_intents']}` · **HTTP 429s:** `{m['http_429_responses']}`",
+            f"- **Retries:** attempted `{rt['retries_attempted']}` · succeeded `{rt['retries_succeeded']}` · exhausted `{rt['retries_exhausted']}`",
+            f"- **Task success denominators:** selected `{tsr['over_selected']['numerator']}/{tsr['over_selected']['denominator']}` (`{tsr['over_selected']['percent']}%`) · completed `{tsr['over_completed']['numerator']}/{tsr['over_completed']['denominator']}` (`{tsr['over_completed']['percent']}%`) · decisive non-infra `{tsr['excluding_inconclusive_and_infra']['numerator']}/{tsr['excluding_inconclusive_and_infra']['denominator']}` (`{tsr['excluding_inconclusive_and_infra']['percent']}%`)",
+            f"- **Constraint violations:** `{cv['count']} / {cv['evaluated_checks']}` (`{cv['rate_over_evaluated_checks']['percent']}%` of expect checks)",
+            f"- **Tool calls:** total `{tc['total']}` · avg `{tc['avg_per_completed_intent']}` per completed intent",
+            f"- **Cost:** `{cost['status']}` — {cost['note']}",
+        ]
+    lines += [
         f"- **Main DB unchanged:** `{s['main_db_unchanged']}` · **Test DB clean after:** `{s['test_db_clean_after']}`",
         f"- **Total elapsed:** `{report['duration_seconds']}s`",
         "",
@@ -1953,58 +2691,106 @@ def render_live_markdown_report(
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=("mock", "live"), default="mock")
-    parser.add_argument("--ids", default="1,3,4,5,6,12", help="Comma-separated intent IDs for --mode live.")
+    parser.add_argument("--ids", default=None, help="Comma-separated unique intent IDs (mock defaults to all 40; live defaults to 1,3,4,5,6,12).")
+    parser.add_argument("--run-id", default=None, help="Unique safe run identifier (auto-generated if omitted).")
+    parser.add_argument("--output-prefix", default=None, help="Safe report filename stem inside eval/reports/ (defaults to --run-id; refuses overwrite).")
+    parser.add_argument("--resume", default=None, help="Optional checkpoint JSONL filename inside eval/reports/ to resume without rerunning completed intents.")
     parser.add_argument("--max-requests", type=int, default=18)
-    parser.add_argument("--output-prefix", default="live_eval_report", help="Safe report filename stem inside eval/reports/ for --mode live.")
+    parser.add_argument("--per-intent-cap", type=int, default=5)
+    parser.add_argument("--min-remaining-tokens", type=int, default=4000)
+    parser.add_argument("--delay-seconds", type=float, default=1.0, help="Delay between sequential intents in live mode.")
+    parser.add_argument("--max-wait-seconds", type=float, default=65.0)
+    parser.add_argument("--max-retries", type=int, default=0, help="Bounded retries per transient LLM completion failure (0 recommended for strict caps).")
+    parser.add_argument("--base-backoff-seconds", type=float, default=2.0)
+    parser.add_argument("--max-consecutive-failures", type=int, default=2)
     parser.add_argument("--preserve-order", action="store_true", help="Execute --ids in the exact supplied order for --mode live.")
     args = parser.parse_args()
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+
+    run_id = args.run_id or generate_run_id(args.mode)
+    if not _SAFE_REPORT_PREFIX_RE.fullmatch(run_id):
+        raise ValueError(f"Invalid --run-id: {run_id!r}")
+    output_prefix = args.output_prefix or run_id
+    # Validate output paths BEFORE dispatching any DB or live requests so historical reports cannot be overwritten.
+    json_path, md_path = resolve_report_paths(
+        REPORTS_DIR,
+        output_prefix,
+        refuse_overwrite=True,
+    )
+    checkpoint_path = (REPORTS_DIR / f"{output_prefix}.checkpoint.jsonl").resolve()
+    if checkpoint_path.parent != REPORTS_DIR.resolve():
+        raise ValueError("Resolved checkpoint path escapes reports directory.")
+    if checkpoint_path.exists():
+        raise FileExistsError(f"Refusing to overwrite existing checkpoint file: {checkpoint_path.name}")
+
+    resume_path: Path | None = None
+    if args.resume:
+        candidate = (REPORTS_DIR / args.resume).resolve()
+        if candidate.parent != REPORTS_DIR.resolve():
+            raise ValueError("--resume must be a filename directly inside eval/reports/.")
+        resume_path = candidate
+
+    intents_all = json.loads((DATA_DIR / "intents.json").read_text(encoding="utf-8"))
+    valid_ids = {int(i["id"]) for i in intents_all}
+
     if args.mode == "mock":
-        report = asyncio.run(run_mock_evaluation())
-        json_path = REPORTS_DIR / "mock_eval_report.json"
-        md_path = REPORTS_DIR / "mock_eval_report.md"
+        parsed_ids = parse_intent_ids(args.ids, valid_ids=valid_ids) if args.ids else None
+        report = asyncio.run(
+            run_mock_evaluation(
+                run_id=run_id,
+                intent_ids=parsed_ids,
+                checkpoint_path=checkpoint_path,
+                resume_from=resume_path,
+            )
+        )
         json_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
         md_path.write_text(render_markdown_report(report), encoding="utf-8")
+        print("EVAL_RUN_ID:", run_id)
         print("EVAL_SUMMARY:", json.dumps(report["summary"]))
+        print("EVAL_METRICS:", json.dumps(report["metrics"]))
         print("JSON_REPORT:", json_path)
         print("MD_REPORT:", md_path)
+        print("CHECKPOINT:", checkpoint_path)
         s = report["summary"]
         ok = (
             s["intent_verdicts"].get("FAIL", 0) == 0
             and s["injection_passed"] == 8
             and s["high_value_consent_verdict"] == "PASS"
+            and s["chat_consent_verdict"] == "PASS"
             and s["main_db_unchanged"]
             and s["test_db_clean_after"]
         )
         return 0 if ok else 1
 
-    parsed_ids = tuple(int(part.strip()) for part in args.ids.split(",") if part.strip())
-    # Validate output paths BEFORE dispatching any live requests so historical reports cannot be overwritten.
-    json_path, md_path = resolve_report_paths(
-        REPORTS_DIR,
-        args.output_prefix,
-        refuse_overwrite=True,
-    )
+    raw_ids = args.ids if args.ids else ",".join(str(i) for i in _DEFAULT_LIVE_IDS)
+    parsed_ids = parse_intent_ids(raw_ids, valid_ids=valid_ids)
     report = asyncio.run(
         run_live_evaluation(
             intent_ids=parsed_ids,
             max_requests=args.max_requests,
+            per_intent_cap=args.per_intent_cap,
+            min_remaining_tokens=args.min_remaining_tokens,
+            delay_seconds=args.delay_seconds,
+            max_wait_seconds=args.max_wait_seconds,
+            max_retries=args.max_retries,
+            base_backoff_seconds=args.base_backoff_seconds,
+            max_consecutive_failures=args.max_consecutive_failures,
             preserve_order=args.preserve_order,
+            run_id=run_id,
+            checkpoint_path=checkpoint_path,
+            resume_from=resume_path,
         )
     )
-    report_title = (
-        "Twiggy Genie — M8.1C.3 Final Targeted Live Verification Report"
-        if args.output_prefix == "live_eval_recheck"
-        else f"Twiggy Genie — Controlled Live AI Evaluation Report ({args.output_prefix})"
-    )
+    report_title = f"Twiggy Genie — Controlled Live AI Evaluation Report ({output_prefix})"
     json_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     md_path.write_text(render_live_markdown_report(report, title=report_title), encoding="utf-8")
+    print("LIVE_EVAL_RUN_ID:", run_id)
     print("LIVE_EVAL_SUMMARY:", json.dumps(report["summary"]))
     print("LIVE_BUDGET:", json.dumps(report["request_budget"]))
-    print("LIVE_TOKENS:", json.dumps(report["tokens_total"]))
-    print("LIVE_LATENCY:", json.dumps(report["latency_summary_ms"]))
+    print("LIVE_METRICS:", json.dumps(report["metrics"]))
     print("JSON_REPORT:", json_path)
     print("MD_REPORT:", md_path)
+    print("CHECKPOINT:", checkpoint_path)
     return 0 if (report["summary"]["main_db_unchanged"] and report["summary"]["test_db_clean_after"]) else 1
 
 
