@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.core.config import get_settings
+from app.db.connect import prepare_asyncpg_url_and_connect_args
 
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
@@ -18,9 +19,17 @@ def get_engine() -> AsyncEngine:
     global _engine
     if _engine is None:
         settings = get_settings()
-        _engine = create_async_engine(
+        db_url, connect_args = prepare_asyncpg_url_and_connect_args(
             settings.database_url.get_secret_value(),
+            db_ssl_mode=settings.db_ssl_mode,
+            db_ssl_root_cert=settings.db_ssl_root_cert,
+        )
+        _engine = create_async_engine(
+            db_url,
+            connect_args=connect_args,
             pool_pre_ping=True,
+            pool_size=settings.db_pool_size,
+            max_overflow=settings.db_max_overflow,
             echo=settings.sql_echo,
         )
     return _engine

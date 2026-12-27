@@ -30,15 +30,22 @@ if (
 
 # Load SQLAlchemy metadata
 from app.db.base import Base
+from app.db.connect import prepare_asyncpg_url_and_connect_args
 import app.models  # Register application models when added
 
 target_metadata = Base.metadata
 
-# Read the database URL securely
-database_url = os.getenv("DATABASE_URL")
+# Read the database URL securely and normalize for asyncpg + managed PostgreSQL TLS.
+raw_database_url = os.getenv("DATABASE_URL")
 
-if not database_url:
-    raise RuntimeError("DATABASE_URL is missing from the project .env file.")
+if not raw_database_url:
+    raise RuntimeError("DATABASE_URL is missing from environment / project .env file.")
+
+database_url, db_connect_args = prepare_asyncpg_url_and_connect_args(
+    raw_database_url,
+    db_ssl_mode=os.getenv("DB_SSL_MODE") or None,
+    db_ssl_root_cert=os.getenv("DB_SSL_ROOT_CERT") or None,
+)
 
 # Escape percent signs for ConfigParser compatibility
 config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
@@ -76,6 +83,7 @@ async def run_async_migrations() -> None:
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=db_connect_args,
     )
 
     try:

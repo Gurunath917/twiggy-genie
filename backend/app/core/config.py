@@ -1,11 +1,12 @@
+import json
 import math
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -139,6 +140,65 @@ def validate_llm_max_completion_tokens(value: object) -> int:
     return num
 
 
+_DEFAULT_MCP_ALLOWED_HOSTS: tuple[str, ...] = (
+    "localhost",
+    "localhost:*",
+    "127.0.0.1",
+    "127.0.0.1:*",
+    "[::1]",
+    "[::1]:*",
+)
+
+
+def _parse_str_list(value: object) -> object:
+    """Accept JSON array strings or comma-separated strings from env vars."""
+    if value is None or isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return []
+        if stripped.startswith("["):
+            return json.loads(stripped)
+        return [part.strip() for part in stripped.split(",") if part.strip()]
+    return value
+
+
+def _validate_origins(origins: list[str], *, field_name: str) -> list[str]:
+    cleaned: list[str] = []
+    for raw in origins:
+        origin = raw.strip()
+        if not origin:
+            continue
+        if origin == "*":
+            raise ValueError(f"Wildcard {field_name} origin '*' is not permitted.")
+        parsed = urlparse(origin)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError(f"Invalid {field_name} origin: '{origin}'.")
+        cleaned.append(origin)
+    if not cleaned:
+        raise ValueError(f"At least one valid {field_name} origin must be configured.")
+    return cleaned
+
+
+def _validate_mcp_allowed_hosts(hosts: list[str]) -> list[str]:
+    cleaned: list[str] = []
+    for raw in hosts:
+        host = raw.strip()
+        if not host:
+            continue
+        if host == "*" or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in host):
+            raise ValueError(f"Invalid MCP_ALLOWED_HOSTS entry: '{host}'.")
+        if "://" in host or "/" in host or "?" in host or "#" in host:
+            raise ValueError(
+                f"MCP_ALLOWED_HOSTS entry must be a host or host:port pattern, not a URL: '{host}'."
+            )
+        cleaned.append(host)
+    if not cleaned:
+        raise ValueError("At least one valid MCP_ALLOWED_HOSTS entry must be configured.")
+    return cleaned
+
+
 class Settings(BaseSettings):
     """Application settings loaded from environment variables and .env."""
 
@@ -151,11 +211,23 @@ class Settings(BaseSettings):
     app_name: str = "Twiggy Genie API"
     app_env: Literal["development", "test", "production"] = "development"
     log_level: str = "INFO"
-    cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:5173"])
+    cors_origins: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["http://localhost:5173"]
+    )
+    mcp_allowed_hosts: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: list(_DEFAULT_MCP_ALLOWED_HOSTS)
+    )
+    mcp_allowed_origins: Annotated[list[str] | None, NoDecode] = None
+    frontend_dist_dir: str | None = None
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8001, ge=1, le=65535)
+    port: int | None = Field(default=None, ge=1, le=65535)
 
     database_url: SecretStr
+    db_ssl_mode: Literal["disable", "require", "verify-ca", "verify-full"] | None = None
+    db_ssl_root_cert: str | None = None
+    db_pool_size: int = Field(default=5, ge=1, le=50)
+    db_max_overflow: int = Field(default=5, ge=0, le=50)
     db_health_timeout_seconds: float = Field(default=2.0, gt=0.0)
 
     jwt_secret: SecretStr | None = None
@@ -219,23 +291,50 @@ class Settings(BaseSettings):
             raise ValueError("db_health_timeout_seconds must be a positive finite number.")
         return value
 
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _parse_cors_origins(cls, value: object) -> object:
+        return _parse_str_list(value)
+
     @field_validator("cors_origins")
     @classmethod
     def _validate_cors_origins(cls, origins: list[str]) -> list[str]:
-        cleaned: list[str] = []
-        for raw in origins:
-            origin = raw.strip()
-            if not origin:
-                continue
-            if origin == "*":
-                raise ValueError("Wildcard CORS origin '*' is not permitted.")
-            parsed = urlparse(origin)
-            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-                raise ValueError(f"Invalid CORS origin: '{origin}'.")
-            cleaned.append(origin)
-        if not cleaned:
-            raise ValueError("At least one valid CORS origin must be configured.")
-        return cleaned
+        return _validate_origins(origins, field_name="CORS")
+
+    @field_validator("mcp_allowed_hosts", mode="before")
+    @classmethod
+    def _parse_mcp_allowed_hosts(cls, value: object) -> object:
+        return _parse_str_list(value)
+
+    @field_validator("mcp_allowed_hosts")
+    @classmethod
+    def _validate_mcp_hosts(cls, hosts: list[str]) -> list[str]:
+        return _validate_mcp_allowed_hosts(hosts)
+
+    @field_validator("mcp_allowed_origins", mode="before")
+    @classmethod
+    def _parse_mcp_allowed_origins(cls, value: object) -> object:
+        if value is None:
+            return None
+        parsed = _parse_str_list(value)
+        if isinstance(parsed, list) and not parsed:
+            return None
+        return parsed
+
+    @field_validator("mcp_allowed_origins")
+    @classmethod
+    def _validate_mcp_origins(cls, origins: list[str] | None) -> list[str] | None:
+        if origins is None:
+            return None
+        return _validate_origins(origins, field_name="MCP_ALLOWED_ORIGINS")
+
+    def effective_mcp_allowed_origins(self) -> list[str]:
+        """Return configured MCP allowed origins, falling back to CORS origins."""
+        return list(self.mcp_allowed_origins) if self.mcp_allowed_origins is not None else list(self.cors_origins)
+
+    def effective_port(self) -> int:
+        """Return dynamic hosting PORT if set, otherwise configured api_port."""
+        return self.port if self.port is not None else self.api_port
 
     @field_validator("groq_api_key", mode="before")
     @classmethod

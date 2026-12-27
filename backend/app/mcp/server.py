@@ -89,14 +89,13 @@ class MCPTransport:
         if self.server is not None:
             raise RuntimeError("MCP transport is already running.")
         server = create_server()
+        settings = get_settings()
         http = server.streamable_http_app(
             streamable_http_path=MCP_PATH,
             stateless_http=False,
             transport_security=TransportSecuritySettings(
-                allowed_hosts=[
-                    "localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*", "[::1]", "[::1]:*",
-                ],
-                allowed_origins=get_settings().cors_origins,
+                allowed_hosts=list(settings.mcp_allowed_hosts),
+                allowed_origins=settings.effective_mcp_allowed_origins(),
             ),
         )
         async with server.session_manager.run():

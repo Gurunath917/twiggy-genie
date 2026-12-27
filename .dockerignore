@@ -1,0 +1,61 @@
+# Version control & tooling
+.git/
+.gitignore
+.antigravity/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Environment secrets (never bake into images)
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Credentials, keys, backups, logs
+*.pem
+*.key
+*.pfx
+*.p12
+credentials.json
+secrets.json
+*.dump
+*.backup
+*.sql.gz
+backups/
+*.log
+
+# Raw competition dataset (supplied externally at seed time)
+data/
+
+# Python caches, virtualenvs, and tests
+.venv/
+venv/
+**/__pycache__/
+**/*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+.tox/
+.ipynb_checkpoints/
+backend/tests/
+
+# Evaluation harness & generated reports
+eval/
+
+# Documentation (not required at runtime)
+docs/
+README.md
+ARCHITECTURE.md
+
+# Frontend build artifacts & dev deps (rebuilt inside Stage 1)
+frontend/node_modules/
+frontend/dist/
+frontend/coverage/
+frontend/*.tsbuildinfo
+frontend/.vite/
+frontend/src/test/
