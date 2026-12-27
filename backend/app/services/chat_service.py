@@ -155,6 +155,7 @@ async def persist_chat_turn(
     supersede_open_challenges: bool = False,
     approval_idempotency: dict[str, object] | None = None,
     approval_challenge: dict[str, object] | None = None,
+    order_constraints_payload: dict[str, object] | None = None,
 ) -> None:
     """Persist one completed or interrupted user turn inside a short transaction.
 
@@ -221,6 +222,16 @@ async def persist_chat_turn(
                     content='{"kind":"approval_idempotency"}',
                     tool_name="__approval_idempotency",
                     tool_payload=_redact_json_value(approval_idempotency),  # type: ignore[arg-type]
+                )
+            )
+        if order_constraints_payload is not None:
+            rows.append(
+                ChatMessageRow(
+                    user_id=user_id,
+                    role="tool",
+                    content='{"kind":"order_constraints"}',
+                    tool_name="__order_constraints",
+                    tool_payload=_redact_json_value(order_constraints_payload),  # type: ignore[arg-type]
                 )
             )
         if approval_challenge is not None:

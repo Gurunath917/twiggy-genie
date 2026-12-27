@@ -63,7 +63,7 @@ from app.schemas.order import (
 from app.schemas.profile import PG_INT32_MAX
 from app.services.availability import IST, is_restaurant_open, resolve_ist_now
 from app.services.compatibility import evaluate_dish_violations
-from app.services.eta import resolve_restaurant_eta
+from app.services.eta import compute_delivery_eta_minutes, resolve_restaurant_eta
 
 _ACTIVE_CART_STATUS = "ACTIVE"
 _MAX_ITEM_QUANTITY = 50
@@ -676,11 +676,20 @@ async def _resolve_delivery_and_eta(
         norm_lng = _normalize_coord(city_centroid[1], low=-180.0, high=180.0, name="city_lng")
 
     delivery_address = _resolve_delivery_address(profile, eta_source=eta_source)
+    try:
+        full_eta_minutes = compute_delivery_eta_minutes(travel_minutes, [max_prep_minutes])
+    except ValueError as exc:
+        raise AppError(
+            status_code=422,
+            code="VALIDATION",
+            message="Dish preparation time is missing or invalid.",
+            details={},
+        ) from exc
     return (
         delivery_address,
         norm_lat,
         norm_lng,
-        max_prep_minutes + travel_minutes,
+        full_eta_minutes,
         eta_source,
         eta_is_estimated,
     )
@@ -971,7 +980,17 @@ async def _revalidate_live_confirmation_state(
         raise
 
     live_total = _compute_validated_total(validated_pairs)
-    max_prep_minutes = max(int(dish.prep_minutes) for _, dish in validated_pairs)
+    try:
+        max_prep_minutes = compute_delivery_eta_minutes(
+            0, [dish.prep_minutes for _, dish in validated_pairs]
+        )
+    except ValueError as exc:
+        raise AppError(
+            status_code=422,
+            code="VALIDATION",
+            message="Dish preparation time is missing or invalid.",
+            details={},
+        ) from exc
     (
         delivery_address,
         delivery_lat,
@@ -1702,7 +1721,17 @@ async def preview_order(
 
             cart_version = int(cart.version)
             total_amount = _compute_validated_total(validated_pairs)
-            max_prep_minutes = max(int(dish.prep_minutes) for _, dish in validated_pairs)
+            try:
+                max_prep_minutes = compute_delivery_eta_minutes(
+                    0, [dish.prep_minutes for _, dish in validated_pairs]
+                )
+            except ValueError as exc:
+                raise AppError(
+                    status_code=422,
+                    code="VALIDATION",
+                    message="Dish preparation time is missing or invalid.",
+                    details={},
+                ) from exc
             requires_second_confirmation = total_amount > _SECOND_CONFIRMATION_THRESHOLD
 
             (

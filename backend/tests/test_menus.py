@@ -689,9 +689,11 @@ class TestMenuRestEndpoints(unittest.TestCase):
                     "veg_only",
                     "jain_friendly",
                     "max_price",
+                    "price_below",
                     "spice_min",
                     "spice_max",
                     "exclude_allergens",
+                    "max_eta_minutes",
                 },
             )
             self.assertEqual(params["max_price"]["schema"]["anyOf"][0]["minimum"], 1)

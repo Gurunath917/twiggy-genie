@@ -197,8 +197,8 @@ twiggy-genie/
 │   │   ├── mcp/                 # context, server, tools (8 CommerceTool handlers)
 │   │   ├── models/              # 14 ORM tables + enums
 │   │   ├── schemas/             # Pydantic request/response contracts
-│   │   └── services/            # auth, availability, cart, chat, chat_consent, compatibility, eta, menu, order, order_simulator, profile, restaurant, seed
-│   └── tests/                   # 24 unittest modules (251 methods)
+│   │   └── services/            # auth, availability, cart, chat, chat_consent, compatibility, eta, menu, order, order_constraints, order_simulator, profile, restaurant, seed
+│   └── tests/                   # 25 unittest modules (258 methods)
 ├── frontend/
 │   ├── .env.example
 │   ├── package.json
@@ -228,7 +228,8 @@ twiggy-genie/
 
 - **Dietary policy ([compatibility.py](../backend/app/services/compatibility.py)):** `veg` → veg only; `jain` → veg and `jain_friendly=true`; `egg` → veg or egg; `nonveg` → any. Any matching profile allergen excludes the dish, and `egg` allergy also blocks `veg_type=egg`. Menu filters are tighten-only. Budgets emit soft `BUDGET_WARNING` notices only.
 - **IST availability ([availability.py](../backend/app/services/availability.py)):** Persisted `is_open=true` and current `Asia/Kolkata` time within `[open, close)`. Overnight windows (e.g., `18:00-02:00`) are supported. Closed restaurants remain browsable but cannot take orders.
-- **Delivery ETA ([eta.py](../backend/app/services/eta.py), [order_service.py](../backend/app/services/order_service.py)):** Travel time uses haversine distance at `20.0 km/h`, rounded up with a `5`-minute minimum. Paired user coordinates produce `eta_source=user_coordinates` (`eta_is_estimated=false`); otherwise a deterministic city centroid is used (`city_centroid`, `true`). Total order ETA adds `max(dish.prep_minutes)` across ordered items (e.g., `R001` `27 min` travel + `D0001` `10 min` prep = **`37 min`**). Model-facing `get_menu` payloads include `prep_minutes`, and both `search_restaurants` and `get_menu` carry `eta_note` clarifying travel-only vs total ETA.
+- **Delivery ETA ([eta.py](../backend/app/services/eta.py), [restaurant_service.py](../backend/app/services/restaurant_service.py), [menu_service.py](../backend/app/services/menu_service.py), [order_service.py](../backend/app/services/order_service.py)):** Travel time uses haversine distance at `20.0 km/h`, rounded up with a `5`-minute minimum. Paired user coordinates produce `eta_source=user_coordinates` (`eta_is_estimated=false`); otherwise a deterministic `NUMERIC`-averaged city centroid is used (`city_centroid`, `true`). Full delivery ETA is `travel_minutes + max(dish.prep_minutes)` across ordered items (missing/invalid `prep_minutes` is rejected, never treated as zero). Example: `R073` (`17 min` travel) + `D1815` (`10 min` prep) = **`27 min`** (`≤ 30 min`). When `max_eta_minutes` is supplied to `search_restaurants`, `get_menu`, or `add_to_cart`, the backend enforces the deadline alongside `price_below` (`<`), `max_price` (`<=`), rating, spice, diet, and allergen rules on the **same candidate dish** (no split-dish false positives).
+- **Multi-turn cart editing & hard limits ([cart_service.py](../backend/app/services/cart_service.py), [order_constraints.py](../backend/app/services/order_constraints.py)):** MCP `add_to_cart` supports backward-compatible `mode` (`add`, `set`, `remove`, `replace`), `replace_dish_id`, `max_total` (`<=`), `max_total_below` (`<`), `max_eta_minutes`, `exclude_allergens`, `require_lower_spice_than_replaced`, and `require_lower_price_than_replaced` — validated atomically inside PostgreSQL (preserving original cart on failure and expiring pending previews/approval challenges on mutation). For **first-party Genie chat**, explicit current-order constraints persist server-side in `chat_messages` (`role='tool'`, `__order_constraints`, excluded from LLM replay) and are tighten-merged onto subsequent `search_restaurants`, `get_menu`, and `add_to_cart` calls even if the LLM omits an optional parameter; they clear automatically after order placement or explicit reset. For **external `/mcp` clients**, persisted profile diet/allergens are always enforced automatically, while optional per-request caps (`max_total`, `max_total_below`, `price_below`, `max_price`, `max_eta_minutes`, extra `exclude_allergens`) must be supplied by the caller on each request. Note on cross-city browsing without paired user coordinates: discovery/menu/cart use the **searched/restaurant city centroid**, while authoritative checkout (`order_service`) always uses the **saved `profile.city` centroid**. Exact 8 MCP tool names are preserved.
 - **Automatic Order Status Simulator ([order_simulator.py](../backend/app/services/order_simulator.py)):** Lightweight PostgreSQL-backed background task managed by FastAPI lifespan (no Redis/Celery, no per-order in-memory timers, zero schema migrations). Advances non-terminal orders sequentially through `PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED` at configurable cumulative offsets from `placed_at` (defaults: `10s / 25s / 50s / 90s`, polled every `2s`, bounded batch `50`).
   - **Safety & concurrency:** Reuses `transition_order_status()` with `FOR UPDATE SKIP LOCKED`, short independent transactions per step, and atomic `CANCELLED`/`DELIVERED` terminal guards so cancellations never resurrect and concurrent ticks never emit duplicate events.
   - **Restart recovery:** Because eligibility derives from persisted `orders.placed_at`, overdue orders resume automatically after downtime and step through every required intermediate `OrderEvent` chronologically (recording the actual execution timestamp, never fabricating past timestamps).
@@ -352,7 +353,7 @@ CLI flags verified in [eval/run_eval.py](../eval/run_eval.py): `--mode {mock,liv
 
 ## Automated Test Inventory
 
-Static AST count across [backend/tests](../backend/tests/) (**24 modules, 251 `unittest` methods**) plus **19 Vitest files (116 tests)** in [frontend/src/test](../frontend/src/test/):
+Static AST count across [backend/tests](../backend/tests/) (**25 modules, 258 `unittest` methods**) plus **19 Vitest files (116 tests)** in [frontend/src/test](../frontend/src/test/):
 
 | Backend Module | Methods | Scope |
 | --- | ---: | --- |
@@ -369,9 +370,10 @@ Static AST count across [backend/tests](../backend/tests/) (**24 modules, 251 `u
 | `test_llm_client.py` | 18 | Provider client hardening, redirects, streaming, JSON |
 | `test_agent_orchestrator.py` | 28 | Loop bounds, projections, ETA semantics, consent, fallback |
 | `test_chat.py` / `test_chat_consent.py` | 8 / 9 | `POST /api/chat` SSE, persistence, redaction, concurrency; context-bound approval challenges, topic switch, tab/clear/reload isolation, `Idempotency-Key` replay safety, `> ₹2,000` two-turn |
+| `test_m83f_constraints_and_editing.py` | 7 | `R073`/`D1815` ETA, `30`/`31m` deadlines, missing prep, split-dish exclusion, `price_below` vs `max_price`, atomic multi-turn cart edit/replace, Scenarios A–F persistent constraint enforcement, ETA consistency |
 | `test_eval_harness.py` | 15 | Evaluators, mock/live safety, injection checks |
 | `test_eval_token.py` | 4 | `POST /api/eval/token` mappings, validation, isolation, rate limit, real `/mcp` interop |
-| **Total Backend** | **251** | **24 modules** |
+| **Total Backend** | **258** | **25 modules** |
 
 Detailed evaluation artifacts live in [eval/reports/](../eval/reports/):
 - [mock_eval_report.md](../eval/reports/mock_eval_report.md) — `35 PASS`, `0 FAIL`, `5 INCONCLUSIVE` (catalog gaps), `8/8` injection restaurants PASS, `> ₹2,000` consent PASS (`0` Groq calls).

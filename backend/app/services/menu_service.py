@@ -2,7 +2,7 @@ from collections import defaultdict
 from datetime import datetime
 import re
 
-from sqlalchemy import select
+from sqlalchemy import Numeric, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
@@ -22,8 +22,26 @@ from app.services.compatibility import (
     build_dish_compatibility_clauses,
     resolve_compatibility_policy,
 )
+from app.services.eta import check_delivery_deadline, resolve_restaurant_eta
 
 _RESTAURANT_ID_RE = re.compile(r"^R\d{3}$")
+
+
+async def _fetch_single_city_centroid(
+    session: AsyncSession, city: str
+) -> tuple[float, float] | None:
+    row = (
+        await session.execute(
+            select(
+                func.avg(cast(Restaurant.lat, Numeric)),
+                func.avg(cast(Restaurant.lng, Numeric)),
+            ).where(Restaurant.city == city)
+        )
+    ).one()
+    avg_lat, avg_lng = row
+    if avg_lat is None or avg_lng is None:
+        return None
+    return float(avg_lat), float(avg_lng)
 
 
 async def get_restaurant_menu(
@@ -103,10 +121,15 @@ async def get_menu_details(
     ]
     if effective_params.max_price is not None:
         dish_filters.append(Dish.price <= effective_params.max_price)
+    if effective_params.price_below is not None:
+        dish_filters.append(Dish.price < effective_params.price_below)
     if effective_params.spice_min is not None:
         dish_filters.append(Dish.spice_level >= effective_params.spice_min)
     if effective_params.spice_max is not None:
         dish_filters.append(Dish.spice_level <= effective_params.spice_max)
+    if effective_params.max_eta_minutes is not None:
+        dish_filters.append(Dish.prep_minutes.is_not(None))
+        dish_filters.append(Dish.prep_minutes >= 0)
 
     rest_stmt = select(
         Restaurant.id,
@@ -114,6 +137,8 @@ async def get_menu_details(
         Restaurant.city,
         Restaurant.is_open,
         Restaurant.open_hours,
+        Restaurant.lat,
+        Restaurant.lng,
     ).where(Restaurant.id == restaurant_id)
 
     dish_stmt = (
@@ -141,7 +166,30 @@ async def get_menu_details(
                 details={"restaurant_id": restaurant_id},
             )
 
+        travel_minutes: int | None = None
+        if effective_params.max_eta_minutes is not None:
+            centroid = None
+            if profile.lat is None and profile.lng is None:
+                centroid = await _fetch_single_city_centroid(session, str(rest_row.city))
+            travel_minutes, _, _ = resolve_restaurant_eta(
+                restaurant_lat=float(rest_row.lat),
+                restaurant_lng=float(rest_row.lng),
+                user_lat=profile.lat,
+                user_lng=profile.lng,
+                city_centroid=centroid,
+            )
+
         dish_rows = (await session.execute(dish_stmt)).all()
+        if effective_params.max_eta_minutes is not None and travel_minutes is not None:
+            dish_rows = [
+                row
+                for row in dish_rows
+                if check_delivery_deadline(
+                    travel_minutes,
+                    [row.prep_minutes],
+                    effective_params.max_eta_minutes,
+                )
+            ]
         allergens_by_dish: dict[str, list[str]] = defaultdict(list)
         if dish_rows:
             dish_ids = [str(row.id) for row in dish_rows]

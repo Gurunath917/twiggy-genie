@@ -59,11 +59,13 @@ to cart_version and order_fingerprint.
 """
 
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import datetime
 import re
+from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import Numeric, cast, delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -71,7 +73,7 @@ from app.core.errors import AppError
 from app.db.errors import is_db_connectivity_error
 from app.models.cart import Cart, CartItem
 from app.models.catalog import Dish, DishAllergen, Restaurant
-from app.models.enums import ConfirmationStatusEnum
+from app.models.enums import AllergenEnum, ConfirmationStatusEnum
 from app.models.order import OrderConfirmation
 from app.models.user import User, UserAllergen, UserProfile
 from app.schemas.cart import (
@@ -86,6 +88,11 @@ from app.schemas.cart import (
 from app.schemas.profile import PG_INT32_MAX
 from app.services.availability import is_restaurant_open, resolve_ist_now
 from app.services.compatibility import evaluate_dish_violations
+from app.services.eta import (
+    check_delivery_deadline,
+    compute_delivery_eta_minutes,
+    resolve_restaurant_eta,
+)
 
 _ACTIVE_CART_STATUS = "ACTIVE"
 _MAX_ITEM_QUANTITY = 50
@@ -810,6 +817,472 @@ async def clear_cart(
             cart.version = Cart.version + 1
             cart.updated_at = func.clock_timestamp()
             await session.flush()
+    except AppError:
+        raise
+    except Exception as exc:
+        _handle_service_exception(exc)
+        raise
+
+
+async def _fetch_cart_city_centroid(
+    session: AsyncSession, city: str
+) -> tuple[float, float] | None:
+    row = (
+        await session.execute(
+            select(
+                func.avg(cast(Restaurant.lat, Numeric)),
+                func.avg(cast(Restaurant.lng, Numeric)),
+            ).where(Restaurant.city == city)
+        )
+    ).one()
+    avg_lat, avg_lng = row
+    if avg_lat is None or avg_lng is None:
+        return None
+    return float(avg_lat), float(avg_lng)
+
+
+async def _enforce_resulting_basket_limits(
+    session: AsyncSession,
+    *,
+    profile: UserProfile,
+    restaurant: Restaurant,
+    item_totals_and_preps: list[tuple[int, int, int | None]],
+    max_total: int | None,
+    max_total_below: int | None,
+    max_eta_minutes: int | None,
+) -> None:
+    """Enforce explicit hard basket total and full delivery-ETA caps atomically."""
+    if not item_totals_and_preps:
+        return
+
+    resulting_subtotal = sum(qty * price for qty, price, _ in item_totals_and_preps)
+    if max_total is not None and resulting_subtotal > max_total:
+        raise AppError(
+            status_code=422,
+            code="BUDGET_EXCEEDED",
+            message=f"Updated basket subtotal ({resulting_subtotal}) exceeds maximum total ({max_total}).",
+            details={"subtotal": resulting_subtotal, "max_total": max_total},
+        )
+    if max_total_below is not None and resulting_subtotal >= max_total_below:
+        raise AppError(
+            status_code=422,
+            code="BUDGET_EXCEEDED",
+            message=f"Updated basket subtotal ({resulting_subtotal}) must be strictly below {max_total_below}.",
+            details={"subtotal": resulting_subtotal, "max_total_below": max_total_below},
+        )
+    if max_eta_minutes is not None:
+        centroid = None
+        if profile.lat is None and profile.lng is None:
+            centroid = await _fetch_cart_city_centroid(session, str(restaurant.city))
+        travel_minutes, _, _ = resolve_restaurant_eta(
+            restaurant_lat=float(restaurant.lat),
+            restaurant_lng=float(restaurant.lng),
+            user_lat=profile.lat,
+            user_lng=profile.lng,
+            city_centroid=centroid,
+        )
+        prep_values = [prep for _, _, prep in item_totals_and_preps]
+        try:
+            delivery_eta = compute_delivery_eta_minutes(travel_minutes, prep_values)
+        except ValueError as exc:
+            raise AppError(
+                status_code=422,
+                code="VALIDATION",
+                message="Dish preparation time is missing or invalid; cannot verify delivery deadline.",
+                details={},
+            ) from exc
+        if not check_delivery_deadline(travel_minutes, prep_values, max_eta_minutes):
+            raise AppError(
+                status_code=422,
+                code="ETA_EXCEEDED",
+                message=(
+                    f"Estimated delivery time ({delivery_eta} min including prep) "
+                    f"exceeds requested deadline ({max_eta_minutes} min)."
+                ),
+                details={
+                    "travel_minutes": travel_minutes,
+                    "delivery_minutes": delivery_eta,
+                    "max_eta_minutes": max_eta_minutes,
+                },
+            )
+
+
+def _normalize_extra_cart_allergens(
+    exclude_allergens: Iterable[AllergenEnum | str] | None,
+) -> set[str]:
+    if not exclude_allergens:
+        return set()
+    extra: set[str] = set()
+    for item in exclude_allergens:
+        if isinstance(item, AllergenEnum):
+            extra.add(item.value)
+        elif isinstance(item, str):
+            try:
+                extra.add(AllergenEnum(item.strip().lower()).value)
+            except ValueError as exc:
+                raise AppError(422, "VALIDATION", "Invalid allergen code in exclude_allergens.") from exc
+        else:
+            raise AppError(422, "VALIDATION", "Invalid allergen code in exclude_allergens.")
+    return extra
+
+
+async def edit_cart_for_mcp(
+    session: AsyncSession,
+    user_id: UUID,
+    *,
+    dish_id: str,
+    quantity: int | None = None,
+    mode: Literal["add", "set", "remove", "replace"] = "add",
+    replace_dish_id: str | None = None,
+    budget: int | None = None,
+    confirm_switch: bool = False,
+    max_total: int | None = None,
+    max_total_below: int | None = None,
+    max_eta_minutes: int | None = None,
+    exclude_allergens: Iterable[AllergenEnum | str] | None = None,
+    require_lower_spice_than_replaced: bool = False,
+    require_lower_price_than_replaced: bool = False,
+    now: datetime | None = None,
+) -> CartResponse:
+    """Atomic multi-turn cart mutation reusing existing locking and safety checks."""
+    _validate_path_dish_id(dish_id)
+    validated_budget = _validate_optional_budget(budget)
+    validated_max_total = _validate_optional_budget(max_total)
+    validated_max_total_below = _validate_optional_budget(max_total_below)
+    if max_eta_minutes is not None and (
+        isinstance(max_eta_minutes, bool)
+        or not isinstance(max_eta_minutes, int)
+        or not (1 <= max_eta_minutes <= 240)
+    ):
+        raise AppError(422, "VALIDATION", "max_eta_minutes must be an integer between 1 and 240.")
+    extra_allergens = _normalize_extra_cart_allergens(exclude_allergens)
+
+    if mode not in ("add", "set", "remove", "replace"):
+        raise AppError(422, "VALIDATION", "Unsupported cart edit mode.")
+    if mode != "replace" and (
+        replace_dish_id is not None
+        or require_lower_spice_than_replaced
+        or require_lower_price_than_replaced
+    ):
+        raise AppError(
+            422,
+            "VALIDATION",
+            "replace_dish_id and replacement flags are only valid when mode='replace'.",
+        )
+    if mode == "replace":
+        if replace_dish_id is None:
+            raise AppError(422, "VALIDATION", "replace_dish_id is required when mode='replace'.")
+        _validate_path_dish_id(replace_dish_id)
+        if replace_dish_id == dish_id:
+            raise AppError(422, "VALIDATION", "Replacement dish must differ from replaced dish.")
+        if quantity is not None and (
+            isinstance(quantity, bool) or not isinstance(quantity, int) or not (1 <= quantity <= _MAX_ITEM_QUANTITY)
+        ):
+            raise AppError(422, "VALIDATION", f"quantity must be an integer between 1 and {_MAX_ITEM_QUANTITY}.")
+    elif mode == "add":
+        eff_qty = 1 if quantity is None else quantity
+        if isinstance(eff_qty, bool) or not isinstance(eff_qty, int) or not (1 <= eff_qty <= _MAX_ITEM_QUANTITY):
+            raise AppError(422, "VALIDATION", f"quantity must be an integer between 1 and {_MAX_ITEM_QUANTITY}.")
+        if (
+            validated_max_total is None
+            and validated_max_total_below is None
+            and max_eta_minutes is None
+            and not extra_allergens
+        ):
+            return await add_to_cart(
+                session,
+                user_id,
+                CartItemAddRequest(
+                    dish_id=dish_id,
+                    quantity=eff_qty,
+                    budget=validated_budget,
+                    confirm_switch=confirm_switch,
+                ),
+                now=now,
+            )
+    elif mode == "set":
+        eff_qty = 1 if quantity is None else quantity
+        if isinstance(eff_qty, bool) or not isinstance(eff_qty, int) or not (0 <= eff_qty <= _MAX_ITEM_QUANTITY):
+            raise AppError(422, "VALIDATION", f"quantity must be an integer between 0 and {_MAX_ITEM_QUANTITY}.")
+    elif mode == "remove":
+        if quantity is not None and quantity not in (0, 1):
+            raise AppError(422, "VALIDATION", "quantity must be 0 or omitted when mode='remove'.")
+
+    fixed_now = resolve_ist_now(now) if now is not None else None
+
+    try:
+        async with session.begin():
+            profile, user_allergens = await _verify_user_and_lock_profile(session, user_id)
+            effective_allergens = user_allergens | extra_allergens
+            cart = await _lock_active_cart(session, user_id)
+            effective_now = fixed_now if fixed_now is not None else resolve_ist_now(None)
+
+            if mode == "remove" or (mode == "set" and quantity == 0):
+                if cart is None:
+                    raise AppError(404, "DISH_NOT_FOUND", "Dish not found in cart.", {"dish_id": dish_id})
+                deleted_id = (
+                    await session.execute(
+                        delete(CartItem)
+                        .where(CartItem.cart_id == cart.id, CartItem.dish_id == dish_id)
+                        .returning(CartItem.id)
+                    )
+                ).scalar_one_or_none()
+                if deleted_id is None:
+                    raise AppError(404, "DISH_NOT_FOUND", "Dish not found in cart.", {"dish_id": dish_id})
+                await _expire_pending_confirmations(session, user_id=user_id, cart_id=cart.id)
+                remaining = (
+                    await session.execute(
+                        select(func.count(CartItem.id)).where(CartItem.cart_id == cart.id)
+                    )
+                ).scalar_one()
+                if remaining == 0:
+                    cart.restaurant_id = None
+                cart.version = Cart.version + 1
+                cart.updated_at = func.clock_timestamp()
+                await session.flush()
+                await session.refresh(cart)
+                return await _build_cart_response(
+                    session,
+                    cart=cart,
+                    profile=profile,
+                    user_allergens=user_allergens,
+                    request_budget=validated_budget,
+                    effective_now=effective_now,
+                )
+
+            new_dish, new_rest, new_allergens = await _load_dish_with_restaurant_and_allergens(
+                session, dish_id
+            )
+            _validate_dish_for_mutation(
+                dish=new_dish,
+                restaurant=new_rest,
+                dish_allergens=new_allergens,
+                profile=profile,
+                user_allergens=effective_allergens,
+                effective_now=effective_now,
+            )
+
+            existing_rows: list[tuple[CartItem, Dish]] = []
+            if cart is not None:
+                existing_rows = list(
+                    (
+                        await session.execute(
+                            select(CartItem, Dish)
+                            .join(Dish, CartItem.dish_id == Dish.id)
+                            .where(CartItem.cart_id == cart.id)
+                            .with_for_update()
+                            .execution_options(populate_existing=True)
+                        )
+                    ).all()
+                )
+            by_dish = {str(d.id): (ci, d) for ci, d in existing_rows}
+
+            if mode == "replace":
+                assert replace_dish_id is not None
+                if cart is None or replace_dish_id not in by_dish:
+                    raise AppError(
+                        404,
+                        "DISH_NOT_FOUND",
+                        "Original dish to replace was not found in cart.",
+                        {"replace_dish_id": replace_dish_id},
+                    )
+                old_ci, old_dish = by_dish[replace_dish_id]
+                switching = (
+                    cart.restaurant_id is not None
+                    and str(cart.restaurant_id) != str(new_dish.restaurant_id)
+                )
+                if switching and not confirm_switch:
+                    raise AppError(
+                        409,
+                        "CART_RESTAURANT_MISMATCH",
+                        "Replacement dish belongs to another restaurant; original cart preserved.",
+                        {
+                            "current_restaurant_id": str(cart.restaurant_id),
+                            "requested_restaurant_id": str(new_dish.restaurant_id),
+                        },
+                    )
+                if require_lower_spice_than_replaced and int(new_dish.spice_level) >= int(old_dish.spice_level):
+                    raise AppError(
+                        422,
+                        "CONSTRAINT_VIOLATION",
+                        "Replacement dish is not less spicy than the original item; original cart preserved.",
+                        {
+                            "original_spice_level": int(old_dish.spice_level),
+                            "replacement_spice_level": int(new_dish.spice_level),
+                        },
+                    )
+                if require_lower_price_than_replaced and int(new_dish.price) >= int(old_dish.price):
+                    raise AppError(
+                        422,
+                        "CONSTRAINT_VIOLATION",
+                        "Replacement dish is not cheaper than the original item; original cart preserved.",
+                        {
+                            "original_price": int(old_dish.price),
+                            "replacement_price": int(new_dish.price),
+                        },
+                    )
+                rep_qty = int(old_ci.quantity) if quantity is None else int(quantity)
+                existing_new = by_dish.get(dish_id)
+                if not switching and existing_new is not None:
+                    combined_qty = int(existing_new[0].quantity) + rep_qty
+                    if combined_qty > _MAX_ITEM_QUANTITY:
+                        raise AppError(
+                            422,
+                            "QUANTITY_LIMIT",
+                            f"Quantity for dish {dish_id} cannot exceed {_MAX_ITEM_QUANTITY}.",
+                            {"dish_id": dish_id, "max_quantity": _MAX_ITEM_QUANTITY},
+                        )
+                else:
+                    combined_qty = rep_qty
+
+                projected: list[tuple[int, int, int | None]] = []
+                if switching:
+                    projected.append((combined_qty, int(new_dish.price), new_dish.prep_minutes))
+                else:
+                    for did, (ci, d) in by_dish.items():
+                        if did in (replace_dish_id, dish_id):
+                            continue
+                        projected.append((int(ci.quantity), int(d.price), d.prep_minutes))
+                    projected.append((combined_qty, int(new_dish.price), new_dish.prep_minutes))
+                await _enforce_resulting_basket_limits(
+                    session,
+                    profile=profile,
+                    restaurant=new_rest,
+                    item_totals_and_preps=projected,
+                    max_total=validated_max_total,
+                    max_total_below=validated_max_total_below,
+                    max_eta_minutes=max_eta_minutes,
+                )
+
+                await _expire_pending_confirmations(session, user_id=user_id, cart_id=cart.id)
+                if switching:
+                    await session.execute(delete(CartItem).where(CartItem.cart_id == cart.id))
+                    cart.restaurant_id = str(new_dish.restaurant_id)
+                    session.add(
+                        CartItem(
+                            cart_id=cart.id,
+                            dish_id=str(new_dish.id),
+                            quantity=combined_qty,
+                            unit_price_snapshot=int(new_dish.price),
+                        )
+                    )
+                else:
+                    await session.delete(old_ci)
+                    if existing_new is not None:
+                        existing_new[0].quantity = combined_qty
+                        existing_new[0].unit_price_snapshot = int(new_dish.price)
+                        existing_new[0].updated_at = func.clock_timestamp()
+                    else:
+                        session.add(
+                            CartItem(
+                                cart_id=cart.id,
+                                dish_id=str(new_dish.id),
+                                quantity=combined_qty,
+                                unit_price_snapshot=int(new_dish.price),
+                            )
+                        )
+                cart.version = Cart.version + 1
+                cart.updated_at = func.clock_timestamp()
+                await session.flush()
+                await session.refresh(cart)
+            else:
+                switching = (
+                    cart is not None
+                    and cart.restaurant_id is not None
+                    and str(cart.restaurant_id) != str(new_dish.restaurant_id)
+                )
+                if switching and not confirm_switch:
+                    raise AppError(
+                        409,
+                        "CART_RESTAURANT_MISMATCH",
+                        "Cart already contains items from another restaurant.",
+                        {
+                            "current_restaurant_id": str(cart.restaurant_id),  # type: ignore[union-attr]
+                            "requested_restaurant_id": str(new_dish.restaurant_id),
+                        },
+                    )
+                req_qty = 1 if quantity is None else int(quantity)
+                existing_pair = None if switching else by_dish.get(dish_id)
+                if mode == "add" and existing_pair is not None:
+                    new_qty = int(existing_pair[0].quantity) + req_qty
+                else:
+                    new_qty = req_qty
+                if new_qty > _MAX_ITEM_QUANTITY:
+                    raise AppError(
+                        422,
+                        "QUANTITY_LIMIT",
+                        f"Quantity for dish {dish_id} cannot exceed {_MAX_ITEM_QUANTITY}.",
+                        {"dish_id": dish_id, "max_quantity": _MAX_ITEM_QUANTITY},
+                    )
+
+                projected = []
+                if switching:
+                    projected.append((new_qty, int(new_dish.price), new_dish.prep_minutes))
+                else:
+                    for did, (ci, d) in by_dish.items():
+                        if did == dish_id:
+                            continue
+                        projected.append((int(ci.quantity), int(d.price), d.prep_minutes))
+                    projected.append((new_qty, int(new_dish.price), new_dish.prep_minutes))
+                await _enforce_resulting_basket_limits(
+                    session,
+                    profile=profile,
+                    restaurant=new_rest,
+                    item_totals_and_preps=projected,
+                    max_total=validated_max_total,
+                    max_total_below=validated_max_total_below,
+                    max_eta_minutes=max_eta_minutes,
+                )
+
+                if cart is None:
+                    cart = await _ensure_locked_active_cart(
+                        session, user_id, str(new_dish.restaurant_id)
+                    )
+                await _expire_pending_confirmations(session, user_id=user_id, cart_id=cart.id)
+                changed = True
+                if switching:
+                    await session.execute(delete(CartItem).where(CartItem.cart_id == cart.id))
+                    cart.restaurant_id = str(new_dish.restaurant_id)
+                    session.add(
+                        CartItem(
+                            cart_id=cart.id,
+                            dish_id=str(new_dish.id),
+                            quantity=new_qty,
+                            unit_price_snapshot=int(new_dish.price),
+                        )
+                    )
+                elif existing_pair is not None:
+                    if int(existing_pair[0].quantity) == new_qty:
+                        changed = False
+                    else:
+                        existing_pair[0].quantity = new_qty
+                        existing_pair[0].unit_price_snapshot = int(new_dish.price)
+                        existing_pair[0].updated_at = func.clock_timestamp()
+                else:
+                    if cart.restaurant_id is None:
+                        cart.restaurant_id = str(new_dish.restaurant_id)
+                    session.add(
+                        CartItem(
+                            cart_id=cart.id,
+                            dish_id=str(new_dish.id),
+                            quantity=new_qty,
+                            unit_price_snapshot=int(new_dish.price),
+                        )
+                    )
+                if changed:
+                    cart.version = Cart.version + 1
+                    cart.updated_at = func.clock_timestamp()
+                    await session.flush()
+                    await session.refresh(cart)
+
+            return await _build_cart_response(
+                session,
+                cart=cart,
+                profile=profile,
+                user_allergens=user_allergens,
+                request_budget=validated_budget,
+                effective_now=effective_now,
+            )
     except AppError:
         raise
     except Exception as exc:

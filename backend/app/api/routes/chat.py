@@ -42,6 +42,12 @@ from app.services.chat_service import (
     load_recent_history,
     persist_chat_turn,
 )
+from app.services.order_constraints import (
+    ActiveOrderConstraints,
+    extract_turn_order_constraints,
+    load_active_order_constraints,
+    merge_order_constraints,
+)
 
 if TYPE_CHECKING:
     from app.agent import AgentEvent, LLMClient, MCPToolExecutor, TurnCompletedEvent
@@ -152,6 +158,7 @@ async def _persist_safely(
     supersede_open_challenges: bool = False,
     approval_idempotency: dict[str, object] | None = None,
     approval_challenge: dict[str, object] | None = None,
+    order_constraints_payload: dict[str, object] | None = None,
 ) -> bool:
     """Persist transcript in a fresh short-lived session without failing commerce.
 
@@ -168,6 +175,7 @@ async def _persist_safely(
                 supersede_open_challenges=supersede_open_challenges,
                 approval_idempotency=approval_idempotency,
                 approval_challenge=approval_challenge,
+                order_constraints_payload=order_constraints_payload,
             )
         return True
     except Exception:
@@ -233,6 +241,11 @@ async def chat_turn(
                 if confirmation_plan is not None
                 else await load_recent_history(session, user_id)
             )
+            existing_constraints = (
+                ActiveOrderConstraints()
+                if confirmation_plan is not None
+                else await load_active_order_constraints(session, user_id)
+            )
     except AppError:
         raise
     except Exception as exc:
@@ -258,8 +271,14 @@ async def chat_turn(
     owns_client = False
     orchestrator: GenieOrchestrator | None = None
     context: AgentContext | None = None
+    turn_constraints = ActiveOrderConstraints()
+    constraints_changed = False
 
     if confirmation_plan is None:
+        turn_delta, reset_constraints = extract_turn_order_constraints(payload.message)
+        turn_constraints, constraints_changed = merge_order_constraints(
+            existing_constraints, turn_delta, reset=reset_constraints
+        )
         try:
             llm_client, owns_client = _resolve_llm_client(request)
             tool_executor = _resolve_tool_executor(request)
@@ -269,6 +288,9 @@ async def chat_turn(
                 profile=profile_digest,
                 user_message=payload.message,
                 history=tuple(history),
+                active_constraints=(
+                    None if turn_constraints.is_empty() else turn_constraints
+                ),
             )
         except Exception:
             guard.release(user_id)
@@ -342,6 +364,13 @@ async def chat_turn(
                         else completed_result.approval_challenge_template
                     )
                     persisted_ok = True
+                    clear_constraints = (
+                        completed_result.response_mode == "verified_mutation"
+                        and any(
+                            r.tool == "place_order" and r.status == "ok"
+                            for r in observed_tools
+                        )
+                    )
                     if completed_result.persist_transcript:
                         persist_attempted = True
                         persisted_ok = await _persist_safely(
@@ -352,6 +381,11 @@ async def chat_turn(
                             supersede_open_challenges=completed_result.supersede_open_challenges,
                             approval_idempotency=completed_result.approval_idempotency,
                             approval_challenge=challenge_to_persist,
+                            order_constraints_payload=(
+                                ActiveOrderConstraints().to_storage_payload()
+                                if clear_constraints
+                                else None
+                            ),
                         )
                     if persisted_ok and not client_gone:
                         if completed_result.approval_challenge_template is not None:
@@ -404,6 +438,11 @@ async def chat_turn(
                         tool_records=observed_tools,
                         supersede_open_challenges=True,
                         approval_challenge=preview_challenge,
+                        order_constraints_payload=(
+                            turn_constraints.to_storage_payload()
+                            if constraints_changed
+                            else None
+                        ),
                     )
                     if persisted_ok and preview_challenge is not None:
                         emitted_challenge_id = str(preview_challenge["challenge_id"])

@@ -1069,7 +1069,23 @@ class TestRestaurantRestEndpoints(unittest.TestCase):
             list_params = {p["name"]: p for p in paths["/api/restaurants"]["get"].get("parameters", [])}
             self.assertEqual(
                 set(list_params.keys()),
-                {"city", "cuisine", "name_query", "open_only", "veg_safe", "max_price_band"},
+                {
+                    "city",
+                    "cuisine",
+                    "name_query",
+                    "open_only",
+                    "veg_safe",
+                    "max_price_band",
+                    "min_rating",
+                    "max_eta_minutes",
+                    "max_price",
+                    "price_below",
+                    "spice_min",
+                    "spice_max",
+                    "veg_only",
+                    "jain_friendly",
+                    "exclude_allergens",
+                },
             )
             self.assertEqual(list_params["open_only"]["schema"]["default"], True)
             self.assertEqual(list_params["max_price_band"]["schema"]["anyOf"][0]["minimum"], 1)

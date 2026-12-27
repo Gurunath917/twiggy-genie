@@ -15,7 +15,16 @@ from app.services.menu_service import get_restaurant_menu
 router = APIRouter(tags=["menus"])
 
 _ALLOWED_MENU_QUERY_PARAMS = frozenset(
-    {"veg_only", "jain_friendly", "max_price", "spice_min", "spice_max", "exclude_allergens"}
+    {
+        "veg_only",
+        "jain_friendly",
+        "max_price",
+        "price_below",
+        "spice_min",
+        "spice_max",
+        "exclude_allergens",
+        "max_eta_minutes",
+    }
 )
 _MAX_EXCLUDE_ALLERGENS_RAW_LEN = 256
 
@@ -134,6 +143,18 @@ async def get_menu(
         le=PG_INT32_MAX,
         description="Inclusive maximum dish price in whole rupees.",
     ),
+    price_below: int | None = Query(
+        default=None,
+        ge=1,
+        le=PG_INT32_MAX,
+        description="Strict exclusive upper bound on dish price in whole rupees (dish.price < price_below).",
+    ),
+    max_eta_minutes: int | None = Query(
+        default=None,
+        ge=1,
+        le=240,
+        description="Inclusive maximum full delivery ETA in minutes (travel + dish prep_minutes).",
+    ),
     spice_min: int | None = Query(
         default=None,
         ge=0,
@@ -158,7 +179,9 @@ async def get_menu(
     _ = exclude_allergens  # Raw occurrences parsed from request.query_params.getlist below.
     _reject_unknown_query_params(request, _ALLOWED_MENU_QUERY_PARAMS)
     _validate_strict_boolean_params(request, ("veg_only", "jain_friendly"))
-    _validate_strict_int_params(request, ("max_price", "spice_min", "spice_max"))
+    _validate_strict_int_params(
+        request, ("max_price", "price_below", "spice_min", "spice_max", "max_eta_minutes")
+    )
     parsed_allergens = _parse_exclude_allergens_params(request)
 
     try:
@@ -166,9 +189,11 @@ async def get_menu(
             veg_only=veg_only,
             jain_friendly=jain_friendly,
             max_price=max_price,
+            price_below=price_below,
             spice_min=spice_min,
             spice_max=spice_max,
             exclude_allergens=parsed_allergens,
+            max_eta_minutes=max_eta_minutes,
         )
     except ValidationError as exc:
         _raise_query_validation_error(exc)

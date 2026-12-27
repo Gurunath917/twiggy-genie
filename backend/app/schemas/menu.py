@@ -51,9 +51,11 @@ class MenuQuery(BaseModel):
     veg_only: bool | None = None
     jain_friendly: bool | None = None
     max_price: int | None = Field(default=None, ge=1, le=PG_INT32_MAX)
+    price_below: int | None = Field(default=None, ge=1, le=PG_INT32_MAX)
     spice_min: int | None = Field(default=None, ge=0, le=5)
     spice_max: int | None = Field(default=None, ge=0, le=5)
     exclude_allergens: list[AllergenEnum] | None = None
+    max_eta_minutes: int | None = Field(default=None, ge=1, le=240)
 
     @field_validator("veg_only", mode="before")
     @classmethod
@@ -70,6 +72,20 @@ class MenuQuery(BaseModel):
     def _validate_max_price(cls, value: object) -> int | None:
         return _parse_strict_int(
             value, field_name="max_price", low=1, high=PG_INT32_MAX
+        )
+
+    @field_validator("price_below", mode="before")
+    @classmethod
+    def _validate_price_below(cls, value: object) -> int | None:
+        return _parse_strict_int(
+            value, field_name="price_below", low=1, high=PG_INT32_MAX
+        )
+
+    @field_validator("max_eta_minutes", mode="before")
+    @classmethod
+    def _validate_max_eta_minutes(cls, value: object) -> int | None:
+        return _parse_strict_int(
+            value, field_name="max_eta_minutes", low=1, high=240
         )
 
     @field_validator("spice_min", mode="before")

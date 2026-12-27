@@ -2,7 +2,7 @@
 
 **Twiggy Genie** is an AI-powered, safety-first conversational food-ordering platform built for the **India AI Open — Round 2 (AI Engineer — Build)** challenge. It pairs a conversational **Genie AI concierge** with a transactional **FastAPI** commerce API, an authenticated **MCP server** (`/mcp`) exposing eight typed tools, a responsive **React + Vite** web application, and **PostgreSQL 16**.
 
-> **Status:** Complete local implementation (**22 REST operations · 18 `/api` paths · 8 MCP tools · 14 app tables · 251 backend test methods · 19 frontend test files / 116 tests**). Public cloud deployment, live browser screenshots, and a post-fix live Groq rerun are pending.
+> **Status:** Complete local implementation (**22 REST operations · 18 `/api` paths · 8 MCP tools · 14 app tables · 258 backend test methods · 19 frontend test files / 116 tests**). Public cloud deployment, live browser screenshots, and a post-fix live Groq rerun are pending.
 
 ---
 
@@ -125,9 +125,9 @@ Exposed both over Streamable HTTP at `/mcp` and in-process to Genie. Unknown or 
 
 | Tool | Purpose | Side Effects |
 | --- | --- | --- |
-| `search_restaurants` | Discover restaurants with IST status & `veg_safe` | Read-only; excludes `description`; includes travel-only `eta_minutes` + `eta_note` |
-| `get_menu` | Browse compatible menus (incl. closed kitchens) | Read-only; includes `prep_minutes` + `eta_note` |
-| `add_to_cart` | Add dish quantity (`1–50`) by `D####` ID | Mutating; requires `confirm_switch=true` to change restaurant |
+| `search_restaurants` | Discover restaurants with IST status, rating, & single-dish filters (incl. `price_below`, `max_price`, `spice_min`/`max`, `exclude_allergens`, `max_eta_minutes`) | Read-only; excludes `description`; keeps travel-only `eta_minutes` + `eta_note`; `max_eta_minutes` verifies `travel + dish prep_minutes <= deadline` on one dish |
+| `get_menu` | Browse compatible menus (incl. closed kitchens, `price_below`, `max_price`, `max_eta_minutes`) | Read-only; includes `prep_minutes` + `eta_note`; excludes dishes missing `prep_minutes` when filtered by ETA |
+| `add_to_cart` | Multi-turn cart edit (`mode`: `add`, `set`, `remove`, `replace`) with hard `max_total`/`max_total_below`, `max_eta_minutes`, `exclude_allergens`, and lower-spice/price checks | Mutating, atomic; `confirm_switch=true` required to change restaurant; expires pending previews |
 | `view_cart` | Read active cart snapshot & warnings | Read-only |
 | `preview_order` | Reprice and mint `300s` pending confirmation | Mutating; never records consent or creates an order |
 | `place_order` | Place order from consented `confirmation_id` | Mutating, single-use; rejects unconsented/replayed previews |
@@ -251,7 +251,7 @@ Full variable matrix: [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md#environm
 | **Live Groq eval — initial 6 intents** ([report](eval/reports/live_eval_report.md)) | `2 PASS` · `3 INCONCLUSIVE` · `1 FAIL` | `10/18` calls; Intent 1 recommended dishes without creating a preview (`FAIL`); Intents 3 & 12 refused allergens without calling tools |
 | **Offline reassessment** ([report](eval/reports/live_eval_reassessment.md)) | `2 PASS` · `4 INCONCLUSIVE` | `0` Groq calls; re-scored saved responses with stricter grounding checks |
 | **Live Groq targeted recheck** ([report](eval/reports/live_eval_recheck.md)) | `1 PASS` · `3 INCONCLUSIVE` | `7/8` calls; stopped on HTTP `429 RATE_LIMITED` (Intent 1 previewed `₹272` safely; Intent 5 unexecuted) |
-| **Backend integration (`unittest`, 251 methods / 24 modules)** | **`251 / 251` PASS** | Clean sweep on `twiggy_genie_m12_test` (zero Groq calls), incl. context-bound chat consent, `Idempotency-Key` replay protection, simulator, `POST /api/eval/token`, and `/mcp` interop. |
+| **Backend integration (`unittest`, 258 methods / 25 modules)** | **`258 / 258` PASS** | Clean sweep on `twiggy_genie_m12_test` (zero Groq calls), incl. ETA/combined filtering, persistent multi-turn constraints, atomic cart editing, context-bound chat consent, simulator, `POST /api/eval/token`, and `/mcp` interop. |
 | **Frontend regression (`Vitest`, 116 tests / 19 files)** | **`116 / 116` PASS** | Clean serial sweep (`--maxWorkers=1`), `typecheck`, `build`, and `npm audit` (`0` vulns) passed. |
 
 *(Full commands & test matrix: [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md#automated-test-inventory).)*

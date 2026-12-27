@@ -157,10 +157,26 @@ class MCPCommerceCase(MCPTestCase):
 class TestMCPTools(MCPCommerceCase):
     async def test_manifest_schemas_and_annotations(self):
         expected = {
-            "search_restaurants": ("city cuisine name_query open_only veg_safe max_price_band", [], "restaurants"),
-            "get_menu": ("restaurant_id veg_only jain_friendly max_price spice_min spice_max exclude_allergens",
-                         ["restaurant_id"], "restaurant dishes"),
-            "add_to_cart": ("dish_id quantity budget confirm_switch", ["dish_id"], "restaurant items subtotal warnings version"),
+            "search_restaurants": (
+                "city cuisine name_query open_only veg_safe max_price_band "
+                "min_rating max_eta_minutes max_price price_below spice_min "
+                "spice_max veg_only jain_friendly exclude_allergens",
+                [],
+                "restaurants",
+            ),
+            "get_menu": (
+                "restaurant_id veg_only jain_friendly max_price price_below "
+                "spice_min spice_max exclude_allergens max_eta_minutes",
+                ["restaurant_id"],
+                "restaurant dishes",
+            ),
+            "add_to_cart": (
+                "dish_id quantity budget confirm_switch mode replace_dish_id "
+                "max_total max_total_below max_eta_minutes exclude_allergens "
+                "require_lower_spice_than_replaced require_lower_price_than_replaced",
+                ["dish_id"],
+                "restaurant items subtotal warnings version",
+            ),
             "view_cart": ("budget", [], "restaurant items subtotal warnings version"),
             "preview_order": ("budget", [], "confirmation_id order_fingerprint consent_url expires_at "
                               "expires_in_seconds total_amount eta_minutes eta_source eta_is_estimated "
@@ -191,7 +207,7 @@ class TestMCPTools(MCPCommerceCase):
                     add = schemas["add_to_cart"]
                     self.assertIs(add["confirm_switch"]["default"], False)
                     self.assertEqual(add["quantity"]["default"], 1)
-                    self.assertEqual((add["quantity"]["minimum"], add["quantity"]["maximum"]), (1, 50))
+                    self.assertEqual((add["quantity"]["minimum"], add["quantity"]["maximum"]), (0, 50))
                     self.assertIs(schemas["search_restaurants"]["open_only"]["default"], True)
                     self.assertNotIn("record_consent", schemas)
                     self.assertEqual(schemas["preview_order"]["budget"], schemas["view_cart"]["budget"])

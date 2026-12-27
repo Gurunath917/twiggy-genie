@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 import math
 
 from app.core.errors import AppError
@@ -104,3 +105,40 @@ def resolve_restaurant_eta(
         ) from exc
 
     return eta_minutes, source, is_estimated
+
+
+def compute_delivery_eta_minutes(
+    travel_minutes: int,
+    prep_minutes_list: Sequence[int | None],
+) -> int:
+    """Compute authoritative full delivery ETA: travel_minutes + max(prep_minutes).
+
+    Single dish: travel_minutes + prep_minutes.
+    Multiple dishes: travel_minutes + max(prep_minutes).
+    Never treats missing (None) or invalid prep time as zero.
+    """
+    if isinstance(travel_minutes, bool) or not isinstance(travel_minutes, int) or travel_minutes < 0:
+        raise ValueError("travel_minutes must be a non-negative integer.")
+    if not prep_minutes_list:
+        raise ValueError("prep_minutes_list must contain at least one dish prep time.")
+    validated: list[int] = []
+    for prep in prep_minutes_list:
+        if prep is None or isinstance(prep, bool) or not isinstance(prep, int) or prep < 0:
+            raise ValueError("Dish preparation time is missing or invalid.")
+        validated.append(prep)
+    return travel_minutes + max(validated)
+
+
+def check_delivery_deadline(
+    travel_minutes: int,
+    prep_minutes_list: Sequence[int | None],
+    max_eta_minutes: int,
+) -> bool:
+    """Return True iff full delivery ETA is known and <= max_eta_minutes."""
+    if isinstance(max_eta_minutes, bool) or not isinstance(max_eta_minutes, int) or max_eta_minutes < 1:
+        raise ValueError("max_eta_minutes must be a positive integer.")
+    try:
+        total = compute_delivery_eta_minutes(travel_minutes, prep_minutes_list)
+    except ValueError:
+        return False
+    return total <= max_eta_minutes

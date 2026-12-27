@@ -38,6 +38,10 @@ from app.agent.prompts import (
 from app.agent.types import AssistantMessage, ChatMessage, ToolCall, ToolResultMessage
 from app.core.logging import redact_sensitive_text
 from app.schemas.restaurant import SUPPORTED_CITIES, SUPPORTED_CUISINES
+from app.services.order_constraints import (
+    ActiveOrderConstraints,
+    apply_order_constraints_to_tool_args,
+)
 
 logger = logging.getLogger("twiggy_genie.agent")
 
@@ -79,8 +83,9 @@ _GET_ME_INFO_RE = re.compile(
 )
 _GET_ME_MEAL_RE = re.compile(r"\bget\s+me\s+(?:a|an|some|the|\d+)\b", re.IGNORECASE)
 _EXPLICIT_BUDGET_RE = re.compile(
-    r"\b(?:under|below|less\s+than|within|max(?:imum)?|at\s+most|up\s+to)\s*"
-    r"(?:₹|rs\.?|inr)?\s*(\d{1,6})\b",
+    r"(?:\b(?:under|below|less\s+than|within|max(?:imum)?|at\s+most|up\s+to)\s*"
+    r"(?:₹|rs\.?|inr)?\s*(\d{1,6})(?!\s*(?:min(?:ute)?s?|hrs?|hours?|km)\b)\b|"
+    r"(?:₹|rs\.?|inr)\s*(\d{1,6})\s+or\s+less\b)",
     re.IGNORECASE,
 )
 _RUPEE_NUMBER_RE = re.compile(r"(?:₹|rs\.?|inr)\s*(\d{1,6})\b", re.IGNORECASE)
@@ -88,14 +93,26 @@ _VEG_TERM_RE = re.compile(r"\b(?:veg|vegetarian|meatless|pure\s+veg)\b", re.IGNO
 _JAIN_TERM_RE = re.compile(r"\bjain\b", re.IGNORECASE)
 _SPICY_TERM_RE = re.compile(r"\b(?:spicy|extra\s+spicy|very\s+spicy|hot)\b", re.IGNORECASE)
 _MILD_TERM_RE = re.compile(r"\b(?:mild|not\s+spicy|non[\s-]?spicy|less\s+spicy)\b", re.IGNORECASE)
+_STRICT_UNDER_BUDGET_RE = re.compile(
+    r"\b(?:under|below|less\s+than)\s*(?:₹|rs\.?|inr)?\s*(\d{1,6})(?!\s*(?:min(?:ute)?s?|hrs?|hours?|km)\b)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_ETA_RE = re.compile(
+    r"\b(?:in|within|under|arrives?\s+in|delivered\s+in|at\s+most|up\s+to)\s*(\d{1,3})\s*(?:min(?:ute)?s?)\b",
+    re.IGNORECASE,
+)
+_MIN_RATING_RE = re.compile(
+    r"\b(?:rating\s*(?:of\s*|>=?\s*|at\s+least\s*)?|rated\s*(?:at\s+least\s*)?)([0-5](?:\.\d+)?)\b",
+    re.IGNORECASE,
+)
 _ALLERGEN_FREE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("dairy", re.compile(r"\b(?:dairy[\s-]?free|no\s+dairy|without\s+dairy|lactose[\s-]?free)\b", re.IGNORECASE)),
     ("egg", re.compile(r"\b(?:egg[\s-]?free|no\s+eggs?|without\s+eggs?|eggless)\b", re.IGNORECASE)),
     ("gluten", re.compile(r"\b(?:gluten[\s-]?free|no\s+gluten|without\s+gluten)\b", re.IGNORECASE)),
-    ("peanut", re.compile(r"\b(?:peanut[\s-]?free|nut[\s-]?free|no\s+(?:pea)?nuts?|without\s+(?:pea)?nuts?)\b", re.IGNORECASE)),
-    ("sesame", re.compile(r"\b(?:sesame[\s-]?free|no\s+sesame|without\s+sesame)\b", re.IGNORECASE)),
+    ("peanut", re.compile(r"\b(?:peanut[\s-]?free|no\s+peanuts?|without\s+peanuts?)\b", re.IGNORECASE)),
     ("shellfish", re.compile(r"\b(?:shellfish[\s-]?free|no\s+shellfish|without\s+shellfish)\b", re.IGNORECASE)),
     ("soy", re.compile(r"\b(?:soy[\s-]?free|soya[\s-]?free|no\s+soy[a]?|without\s+soy[a]?)\b", re.IGNORECASE)),
+    ("tree_nut", re.compile(r"\b(?:tree[\s-]?nut[\s-]?free|nut[\s-]?free|no\s+tree[\s-]?nuts?|without\s+tree[\s-]?nuts?|no\s+nuts?|without\s+nuts?)\b", re.IGNORECASE)),
 )
 
 _UUID_RE = re.compile(
@@ -120,7 +137,7 @@ _CANCEL_QUOTED_OR_INDIRECT_RE = re.compile(
     re.IGNORECASE,
 )
 _COMMERCE_ACTION_REQUEST_RE = re.compile(
-    r"\b(?:order|buy|purchase|checkout|place|add|remove|clear|cancel|abort|pay|book|confirm|switch|replace|reorder|make\s+it)\b",
+    r"\b(?:order|buy|purchase|checkout|place|add|remove|clear|cancel|abort|pay|book|confirm|switch|replace|swap|reduce|increase|update|set|edit|change|reorder|make\s+it)\b",
     re.IGNORECASE,
 )
 _PREVIEW_EXTRA_ACTION_RE = re.compile(
@@ -224,6 +241,7 @@ class AgentContext(BaseModel):
     profile: ProfileDigest
     user_message: str
     history: tuple[ChatMessage, ...] = ()
+    active_constraints: ActiveOrderConstraints | None = None
 
 
 class ToolCallEvent(BaseModel):
@@ -535,6 +553,10 @@ def _format_rejected_note(record: ToolAuditRecord) -> str:
         )
     if code == "DUPLICATE_TOOL_CALL":
         return f"Duplicate {record.tool} attempt was blocked within this turn."
+    if code in ("BUDGET_EXCEEDED", "ETA_EXCEEDED", "CONSTRAINT_VIOLATION", "ALLERGEN_VIOLATION", "DIET_VIOLATION"):
+        detail = record.summary.get("error_message")
+        if isinstance(detail, str) and detail.strip():
+            return redact_sensitive_text(detail.strip())
     return f"{record.tool} could not be completed ({code})."
 
 
@@ -669,6 +691,9 @@ class _DiscoveryConstraints(BaseModel):
     target_city: str
     cuisine: str | None = None
     max_price: int | None = None
+    price_below: int | None = None
+    max_eta_minutes: int | None = None
+    min_rating: float | None = None
     veg_required: bool = False
     jain_required: bool = False
     required_diet: str
@@ -715,17 +740,37 @@ def _extract_discovery_constraints(
     cuisine = matched_cuisines[0] if matched_cuisines else None
 
     # Explicit single-item budget (multiple or conflicting numbers -> keep full loop).
-    budget_matches = [int(m.group(1)) for m in _EXPLICIT_BUDGET_RE.finditer(user_message)]
+    budget_matches = [
+        int(m.group(1) or m.group(2)) for m in _EXPLICIT_BUDGET_RE.finditer(user_message)
+    ]
+    strict_matches = [int(m.group(1)) for m in _STRICT_UNDER_BUDGET_RE.finditer(user_message)]
     rupee_matches = [int(m.group(1)) for m in _RUPEE_NUMBER_RE.finditer(user_message)]
     if len(set(budget_matches)) > 1 or len(set(rupee_matches)) > 1:
         return None
     if rupee_matches and not budget_matches:
         return None
     max_price: int | None = None
-    if budget_matches:
+    price_below: int | None = None
+    if strict_matches:
+        price_below = strict_matches[0]
+        if price_below <= 0:
+            return None
+    elif budget_matches:
         max_price = budget_matches[0]
         if max_price <= 0:
             return None
+
+    eta_matches = [int(m.group(1)) for m in _EXPLICIT_ETA_RE.finditer(user_message)]
+    if len(set(eta_matches)) > 1:
+        return None
+    max_eta_minutes: int | None = eta_matches[0] if eta_matches else None
+    if max_eta_minutes is not None and max_eta_minutes <= 0:
+        return None
+
+    rating_matches = [float(m.group(1)) for m in _MIN_RATING_RE.finditer(user_message)]
+    if len(set(rating_matches)) > 1:
+        return None
+    min_rating: float | None = rating_matches[0] if rating_matches else None
 
     # Spice preferences (contradictory terms -> keep full loop).
     wants_spicy = bool(_SPICY_TERM_RE.search(user_message))
@@ -742,6 +787,9 @@ def _extract_discovery_constraints(
         target_city=target_city,
         cuisine=cuisine,
         max_price=max_price,
+        price_below=price_below,
+        max_eta_minutes=max_eta_minutes,
+        min_rating=min_rating,
         veg_required=bool(_VEG_TERM_RE.search(user_message)),
         jain_required=bool(_JAIN_TERM_RE.search(user_message)),
         required_diet=profile.diet,
@@ -770,8 +818,8 @@ def _menu_satisfies_discovery(
     rid = restaurant.get("id")
     if not isinstance(rid, str):
         return False
+    search_row = verified_restaurants.get(rid)
     if constraints.cuisine is not None:
-        search_row = verified_restaurants.get(rid)
         if not isinstance(search_row, dict):
             return False
         rest_cuisine = search_row.get("cuisine")
@@ -780,6 +828,16 @@ def _menu_satisfies_discovery(
             or rest_cuisine.lower() != constraints.cuisine.lower()
         ):
             return False
+    if constraints.min_rating is not None:
+        rest_rating = search_row.get("rating") if isinstance(search_row, dict) else None
+        if not isinstance(rest_rating, (int, float)) or isinstance(rest_rating, bool) or float(rest_rating) < constraints.min_rating:
+            return False
+    travel_eta: int | None = None
+    if constraints.max_eta_minutes is not None:
+        raw_eta = search_row.get("eta_minutes") if isinstance(search_row, dict) else None
+        if not isinstance(raw_eta, int) or isinstance(raw_eta, bool) or raw_eta < 0:
+            return False
+        travel_eta = raw_eta
     # Check ONLY the dishes visible in model_payload_json so the synthesis model
     # cannot be forced to answer when matching dishes were truncated away.
     try:
@@ -820,6 +878,18 @@ def _menu_satisfies_discovery(
             continue
         if constraints.max_price is not None and price > constraints.max_price:
             continue
+        if constraints.price_below is not None and price >= constraints.price_below:
+            continue
+        if constraints.max_eta_minutes is not None:
+            prep = dish.get("prep_minutes")
+            if (
+                travel_eta is None
+                or not isinstance(prep, int)
+                or isinstance(prep, bool)
+                or prep < 0
+                or travel_eta + prep > constraints.max_eta_minutes
+            ):
+                continue
         if constraints.spice_min is not None and (
             not isinstance(spice_level, int) or isinstance(spice_level, bool) or spice_level < constraints.spice_min
         ):
@@ -1197,7 +1267,10 @@ class GenieOrchestrator:
             for call in completion.tool_calls:
                 tool_calls_used += 1
                 read_only = self._tool_executor.is_read_only(call.name)
-                safe_args = _sanitize_args_for_event(call.arguments)
+                effective_args = apply_order_constraints_to_tool_args(
+                    call.name, call.arguments, ctx.active_constraints
+                )
+                safe_args = _sanitize_args_for_event(effective_args)
                 await self._emit(
                     events,
                     on_event,
@@ -1208,7 +1281,7 @@ class GenieOrchestrator:
                 if not read_only:
                     try:
                         fingerprint = _canonical_mutation_fingerprint(
-                            call.name, call.arguments
+                            call.name, effective_args
                         )
                     except (TypeError, ValueError):
                         result = _synthetic_block_result(
@@ -1232,7 +1305,7 @@ class GenieOrchestrator:
                         elif (
                             call.name == "add_to_cart"
                             and saw_cart_mismatch
-                            and call.arguments.get("confirm_switch") is True
+                            and effective_args.get("confirm_switch") is True
                         ):
                             result = _synthetic_block_result(
                                 call.name,
@@ -1241,7 +1314,7 @@ class GenieOrchestrator:
                             )
                         elif call.name == "cancel_order":
                             allowed, deny_code, deny_msg = _check_cancellation_authorization(
-                                normalized_message, call.arguments
+                                normalized_message, effective_args
                             )
                             if not allowed:
                                 result = _synthetic_block_result(
@@ -1252,24 +1325,38 @@ class GenieOrchestrator:
                             else:
                                 seen_mutating_fingerprints.add(fingerprint)
                                 result = await self._tool_executor.execute(
-                                    ctx.user_id, call.name, call.arguments
+                                    ctx.user_id, call.name, effective_args
                                 )
                         else:
                             seen_mutating_fingerprints.add(fingerprint)
                             result = await self._tool_executor.execute(
-                                ctx.user_id, call.name, call.arguments
+                                ctx.user_id, call.name, effective_args
                             )
                 else:
                     result = await self._tool_executor.execute(
-                        ctx.user_id, call.name, call.arguments
+                        ctx.user_id, call.name, effective_args
                     )
 
+                audit_summary = dict(result.summary)
+                if (
+                    not result.ok
+                    and result.error_code
+                    in (
+                        "BUDGET_EXCEEDED",
+                        "ETA_EXCEEDED",
+                        "CONSTRAINT_VIOLATION",
+                        "ALLERGEN_VIOLATION",
+                        "DIET_VIOLATION",
+                    )
+                    and result.error_message
+                ):
+                    audit_summary["error_message"] = result.error_message
                 record = ToolAuditRecord(
                     tool=call.name,
                     arguments=safe_args,
                     status=result.status,
                     error_code=result.error_code,
-                    summary=result.summary,
+                    summary=audit_summary,
                 )
                 tool_records.append(record)
                 await self._emit(

@@ -1,7 +1,7 @@
 """Typed Commerce adapters for the official MCP server."""
 
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from mcp.server.mcpserver import Context
@@ -14,7 +14,7 @@ from app.api.deps import get_current_user
 from app.core.errors import AppError
 from app.mcp.context import run_commerce_tool, tool_error, tool_result
 from app.models.enums import AllergenEnum, EtaSourceEnum
-from app.schemas.cart import CartItemAddRequest, CartResponse, CartWarningOut
+from app.schemas.cart import CartResponse, CartWarningOut
 from app.schemas.menu import MenuDetails, MenuQuery
 from app.schemas.order import (
     OrderCancelRequest,
@@ -86,8 +86,19 @@ async def search_restaurants(
     open_only: StrictBool = True,
     veg_safe: StrictBool | None = None,
     max_price_band: Annotated[StrictInt, Field(ge=1, le=4)] | None = None,
+    min_rating: Annotated[float, Field(ge=0.0, le=5.0)] | None = None,
+    max_eta_minutes: Annotated[StrictInt, Field(ge=1, le=240)] | None = None,
+    max_price: PositiveAmount | None = None,
+    price_below: PositiveAmount | None = None,
+    spice_min: SpiceLevel | None = None,
+    spice_max: SpiceLevel | None = None,
+    veg_only: StrictBool | None = None,
+    jain_friendly: StrictBool | None = None,
+    exclude_allergens: list[AllergenEnum] | None = None,
 ) -> Annotated[CallToolResult, SearchResults]:
-    """Find restaurants by city, cuisine, name, availability and price. Defaults to the profile city and vegetarian safety preferences."""
+    """Find restaurants by city, cuisine, name, rating, availability, price band, and combined single-dish filters including travel + prep ETA."""
+    if spice_min is not None and spice_max is not None and spice_min > spice_max:
+        return tool_error(AppError(422, "VALIDATION", "spice_min must be less than or equal to spice_max."))
     async def search(user_id: UUID, session: AsyncSession) -> CallToolResult:
         user = await get_current_user(user_id, session)
         results = await restaurant_service.search_restaurants(
@@ -100,6 +111,15 @@ async def search_restaurants(
             open_only=open_only,
             veg_safe=veg_safe,
             max_price_band=max_price_band,
+            min_rating=min_rating,
+            max_eta_minutes=max_eta_minutes,
+            max_price=max_price,
+            price_below=price_below,
+            spice_min=spice_min,
+            spice_max=spice_max,
+            veg_only=veg_only,
+            jain_friendly=jain_friendly,
+            exclude_allergens=exclude_allergens,
         )
         return tool_result(SearchResults(restaurants=[r.to_summary_out() for r in results]))
 
@@ -112,19 +132,23 @@ async def get_menu(
     veg_only: StrictBool | None = None,
     jain_friendly: StrictBool | None = None,
     max_price: PositiveAmount | None = None,
+    price_below: PositiveAmount | None = None,
     spice_min: SpiceLevel | None = None,
     spice_max: SpiceLevel | None = None,
     exclude_allergens: list[AllergenEnum] | None = None,
+    max_eta_minutes: Annotated[StrictInt, Field(ge=1, le=240)] | None = None,
 ) -> Annotated[CallToolResult, MenuDetails]:
-    """Browse a restaurant's menu, including when closed. Filters can only tighten the profile's diet and allergen restrictions."""
+    """Browse a restaurant's menu, including when closed. Filters can only tighten the profile's diet, allergen, price, spice, and travel + prep ETA restrictions."""
     try:
         query = MenuQuery(
             veg_only=veg_only,
             jain_friendly=jain_friendly,
             max_price=max_price,
+            price_below=price_below,
             spice_min=spice_min,
             spice_max=spice_max,
             exclude_allergens=exclude_allergens,
+            max_eta_minutes=max_eta_minutes,
         )
     except ValidationError:
         return tool_error(AppError(422, "VALIDATION", "Invalid menu filters or spice range."))
@@ -146,16 +170,38 @@ async def get_menu(
 async def add_to_cart(
     ctx: Context,
     dish_id: Annotated[str, Field(pattern=r"^D\d{4}$")],
-    quantity: Annotated[StrictInt, Field(ge=1, le=50)] = 1,
+    quantity: Annotated[StrictInt, Field(ge=0, le=50)] = 1,
     budget: PositiveAmount | None = None,
     confirm_switch: StrictBool = False,
+    mode: Literal["add", "set", "remove", "replace"] = "add",
+    replace_dish_id: Annotated[str, Field(pattern=r"^D\d{4}$")] | None = None,
+    max_total: PositiveAmount | None = None,
+    max_total_below: PositiveAmount | None = None,
+    max_eta_minutes: Annotated[StrictInt, Field(ge=1, le=240)] | None = None,
+    exclude_allergens: list[AllergenEnum] | None = None,
+    require_lower_spice_than_replaced: StrictBool = False,
+    require_lower_price_than_replaced: StrictBool = False,
 ) -> Annotated[CallToolResult, CartResponse]:
-    """Add a dish to the active cart. Set confirm_switch only after a restaurant mismatch and explicit user approval to replace the cart contents."""
+    """Edit the active cart: mode='add' adds quantity, 'set' sets exact final quantity (0 removes), 'remove' removes dish_id, 'replace' atomically swaps replace_dish_id for dish_id. Hard max_total, max_total_below, max_eta_minutes, exclude_allergens, and comparison flags enforce guardrails in code."""
     async def add(user_id: UUID, session: AsyncSession) -> CallToolResult:
-        payload = CartItemAddRequest(
-            dish_id=dish_id, quantity=quantity, budget=budget, confirm_switch=confirm_switch
+        return tool_result(
+            await cart_service.edit_cart_for_mcp(
+                session,
+                user_id,
+                dish_id=dish_id,
+                quantity=quantity,
+                mode=mode,
+                replace_dish_id=replace_dish_id,
+                budget=budget,
+                confirm_switch=confirm_switch,
+                max_total=max_total,
+                max_total_below=max_total_below,
+                max_eta_minutes=max_eta_minutes,
+                exclude_allergens=exclude_allergens,
+                require_lower_spice_than_replaced=require_lower_spice_than_replaced,
+                require_lower_price_than_replaced=require_lower_price_than_replaced,
+            )
         )
-        return tool_result(await cart_service.add_to_cart(session, user_id, payload))
 
     return await run_commerce_tool(ctx, add)
 
