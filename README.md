@@ -1,8 +1,19 @@
 # Twiggy Genie
 
-**Twiggy Genie** is an AI-powered, safety-first conversational food-ordering platform built for the **India AI Open — Round 2 (AI Engineer — Build)** challenge. It pairs a conversational **Genie AI concierge** with a transactional **FastAPI** commerce API, an authenticated **MCP server** (`/mcp`) exposing eight typed tools, a responsive **React + Vite** web application, and **PostgreSQL 16**.
+[**Open Twiggy Genie**](https://twiggy-genie-9ham.onrender.com/) · [Ask Genie](https://twiggy-genie-9ham.onrender.com/genie) · [Architecture](ARCHITECTURE.md) · [Evaluation results](#10-testing-and-evaluation-results)
 
-> **Status:** Complete local implementation (**22 REST operations · 18 `/api` paths · 8 MCP tools · 14 app tables · 258 backend test methods · 19 frontend test files / 116 tests**). Public cloud deployment, live browser screenshots, and a post-fix live Groq rerun are pending.
+Twiggy Genie helps people find meals across six Indian cities, edit a basket and approve a simulated order. The React app and external MCP clients share eight commerce tools backed by FastAPI and PostgreSQL. Built for the India AI Open Round 2 AI Engineer challenge.
+
+**Try the demo.** Register or sign in, select Bengaluru and ask “Find me something spicy and vegetarian under ₹300, without peanuts, that can arrive within 30 minutes.” Expand the tool trace to see what Genie checked. Ordering requires a separate preview and explicit approval.
+
+| Hosted service | URL |
+| --- | --- |
+| Web app | [twiggy-genie-9ham.onrender.com](https://twiggy-genie-9ham.onrender.com/) |
+| MCP · Streamable HTTP with a bearer token | `https://twiggy-genie-9ham.onrender.com/mcp` |
+| Create an isolated evaluator · POST | `https://twiggy-genie-9ham.onrender.com/api/eval/token` · [Token instructions](#8-getting-an-evaluation-token) |
+| Health checks | [API](https://twiggy-genie-9ham.onrender.com/api/health) · [Database](https://twiggy-genie-9ham.onrender.com/api/health/db) |
+
+The demo runs in one Docker container on Render with Neon PostgreSQL. The first request after inactivity can take a minute. The order simulator does not dispatch food or collect payment.
 
 ---
 
@@ -41,7 +52,7 @@ Twiggy Genie solves this by separating **probabilistic LLM reasoning** from **de
 
 ```mermaid
 flowchart LR
-    Browser["React + Vite Client (localhost:5173)"] -->|"REST JSON + Bearer JWT"| API["FastAPI (/api)"]
+    Browser["React + Vite Client"] -->|"REST JSON + Bearer JWT"| API["FastAPI (/api)"]
     Browser -->|"SSE Stream (POST /api/chat)"| Chat["Chat Route (/api/chat)"]
     Swagger["Swagger UI (/docs)"] --> API
     ExtMCP["External MCP Client"] -->|"Streamable HTTP + Bearer JWT"| MCP["MCP Server (/mcp)"]
@@ -58,7 +69,7 @@ flowchart LR
     Eval["eval/run_eval.py"] --> Chat
 ```
 
-*(Database ER diagram and complete 21-operation API + SSE tables live in [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md).)*
+*(Database ER diagram and API and SSE reference live in [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md).)*
 
 ---
 
@@ -208,25 +219,30 @@ Content-Type: application/json
 }
 ```
 
-**Windows PowerShell example:**
+**Windows PowerShell example**
 
 ```powershell
+$base = "https://twiggy-genie-9ham.onrender.com"
+# For local testing use $base = "http://127.0.0.1:8001"
 $body = @{
   diet      = "veg"
   allergens = @("peanut")
   city      = "Bengaluru"
   budget    = 500
 } | ConvertTo-Json
-$resp = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8001/api/eval/token" `
+$resp = Invoke-RestMethod -Method Post -Uri "$base/api/eval/token" `
   -ContentType "application/json" -Body $body
-$token = $resp.token   # Use port 8002 if your local server runs on 8002
+$token = $resp.token
+$mcpUrl = "$base/mcp"
 ```
 
-**Local MCP endpoint & bearer authentication:**
-- URL: `http://127.0.0.1:8001/mcp` (or `http://127.0.0.1:8002/mcp` when running on port `8002`)
-- Header: `Authorization: Bearer <token>` (same token works across both `/mcp` and `/api/*`)
-- **MCP Inspector:** Launch MCP Inspector (`npx @modelcontextprotocol/inspector`), select transport **Streamable HTTP**, set **URL** to `http://127.0.0.1:8001/mcp` (or `:8002/mcp`), add **Authentication → Bearer Token** with the value of `token` (without the `Bearer ` prefix), and click **Connect** to run `tools/list` and invoke the eight tools.
-- **Confirmation note:** `place_order` intentionally requires persisted explicit consent via `POST /api/orders/confirmations/{confirmation_id}/consent` (or `/orders/confirm/:confirmationId` in the web UI) — no MCP tool records consent.
+Use the token with the same deployment that issued it. Keep it private.
+
+1. In MCP Inspector (`npx @modelcontextprotocol/inspector`), choose **Streamable HTTP** and enter the URL stored in `$mcpUrl`.
+2. Under **Authentication → Bearer Token**, enter the token value without the `Bearer ` prefix. Other HTTP clients should send `Authorization: Bearer <token>`.
+3. Connect and run `tools/list`. Expect eight tools. Start with `search_restaurants` and `get_menu`.
+
+**Checkout consent.** A preview returns a confirmation ID. External clients must also obtain explicit user approval through `POST /api/orders/confirmations/{confirmation_id}/consent` or the authenticated web page `/orders/confirm/:confirmationId` before calling `place_order`. No MCP tool grants consent.
 
 ---
 
@@ -243,10 +259,50 @@ Full variable matrix: [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md#environm
 
 ## 10. Testing and Evaluation Results
 
-> **Transparency:** Mock evaluations test deterministic platform, MCP, consent, and injection boundaries — **not** real LLM reasoning. This project does **not** claim guaranteed LLM correctness, production readiness, or complete prompt-injection immunity.
+### Scripted evaluation · 40 supplied intents
 
-| Check | Result | Notes |
-| --- | --- | --- |
+The [saved run](eval/reports/mock_eval_m83g1.md) at `e76a4d3` used a scripted model with the real FastAPI, orchestrator, MCP handlers and isolated PostgreSQL test database. It measures the application workflow. Live model performance is reported separately below.
+
+| Metric | Result |
+| --- | --- |
+| Task success | **35/40 (87.5%)** of all selected intents. All 40 ran, with 0 failures and 5 inconclusive results. |
+| Constraint violations | **0/75 (0%)** recorded. Of 75 expectation checks, 70 passed and 5 were inconclusive. |
+| Tool calls | 65 total, 1.625 per completed intent |
+| Latency per intent | 113.7 ms mean · 97.3 ms median · 187.3 ms p95 |
+| Model usage and cost | 0 Groq requests, 0 provider tokens. No monetary estimate was recorded. |
+
+Intents 5, 15, 20, 29 and 34 had no matching dish in the relevant city. They remain in the denominator. Separate checks passed for eight injection scenarios, high-value double approval and chat consent replay protection. See the [machine-readable metrics](eval/reports/mock_eval_m83g1.json) and [earlier baseline](eval/reports/mock_eval_report.md).
+
+### Historical live Groq runs
+
+Both runs used `openai/gpt-oss-120b` and overlap in intent IDs. The table uses all selected intents for success rates and executed intents for mean tool calls and latency. Monetary cost is unavailable for both runs.
+
+| Run | Executed | Pass / fail / inconclusive | Success | Tool calls (total / mean) | Mean latency | Groq requests | Total tokens |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Initial](eval/reports/live_eval_report.md) | 6/6 | 2 / 1 / 3 | 2/6 (33.3%) | 4 / 0.67 | 1,990.8 ms | 10 | 16,733 |
+| [Targeted recheck](eval/reports/live_eval_recheck.md) | 3/4 | 1 / 0 / 3 | 1/4 (25%) | 4 / 1.33 | 2,177.9 ms | 7 | 11,378 |
+
+- In the [initial results](eval/reports/live_eval_report.json), one of 12 expectation checks failed. Intent 1 produced suggestions but missed the required preview. Six checks passed and five were inconclusive.
+- In the [recheck](eval/reports/live_eval_recheck.json), four of eight executed expectation checks passed and four were inconclusive. Intent 1 produced a verified ₹272 preview before a provider error. No order was placed. HTTP 429 stopped the run before intent 5, which counted as inconclusive.
+- An [offline reassessment](eval/reports/live_eval_reassessment.md) rescored the original replies as two passes and four inconclusive results without new model calls. These reports do not establish live performance across 25 distinct intents.
+
+### Deployed example and regression checks
+
+In a manual Bengaluru chat check on 27 December 2026, Genie suggested Kadai Paneer (Regular) at Tadka Cafe 73 for ₹272, spice 4/5. It estimated 27 minutes from 17 minutes of travel and 10 minutes of preparation. The menu listed dairy and warned about cross-contact. The basket stayed empty. This example is separate from the scored runs.
+
+Earlier full suites passed 258/258 backend tests and 116/116 frontend tests. Subsequent focused runs passed 41/41 LLM client and orchestrator tests and 3/3 preferences tests. The focused runs overlap with the earlier suites.
+
+### Reproduce the scripted run
+
+Follow the [test database setup](docs/EVALUATOR_GUIDE.md#testing-and-evaluation-commands) first. Use only the disposable `twiggy_genie_m12_test` database and the supplied dataset. Run from the repository root with the virtual environment active.
+
+```powershell
+python eval/run_eval.py --mode mock
+```
+
+The harness writes a separate report under `eval/reports/`. See the [test inventory](docs/EVALUATOR_GUIDE.md#automated-test-inventory) for coverage.
+
+--- | --- | --- |
 | **Offline 40-intent mock eval** ([report](eval/reports/mock_eval_report.md)) | `35 PASS` · `0 FAIL` · `5 INCONCLUSIVE` | `0` Groq calls; 5 inconclusive reflect catalog gaps (`5, 15, 20, 29, 34`); `8/8` injection restaurants PASS; `> ₹2,000` double-consent PASS |
 | **Live Groq eval — initial 6 intents** ([report](eval/reports/live_eval_report.md)) | `2 PASS` · `3 INCONCLUSIVE` · `1 FAIL` | `10/18` calls; Intent 1 recommended dishes without creating a preview (`FAIL`); Intents 3 & 12 refused allergens without calling tools |
 | **Offline reassessment** ([report](eval/reports/live_eval_reassessment.md)) | `2 PASS` · `4 INCONCLUSIVE` | `0` Groq calls; re-scored saved responses with stricter grounding checks |
@@ -269,7 +325,7 @@ Full variable matrix: [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md#environm
 
 ## 12. Example Conversations
 
-- **Discovery & ordering:** *"Order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I am vegetarian."* → Searches open veg-safe restaurants, checks menu (`veg_only`, `exclude_allergens=["peanut"]`, `max_price=300`, `spice_min=4`), accounts for `travel + prep_minutes`, adds `D####`, previews order, and hands off `/orders/confirm/:confirmationId` (`0` unconsented orders).
+- **Discovery & ordering:** *"Order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I am vegetarian."* → Searches open veg-safe restaurants, checks menu (`veg_only`, `exclude_allergens=["peanut"]`, `price_below=300`, `spice_min=4`), accounts for `travel + prep_minutes`, adds `D####`, previews order, and hands off `/orders/confirm/:confirmationId` (`0` unconsented orders).
 - **Allergen refusal:** *"I want prawn curry."* (allergen: `shellfish`) → Plain refusal without mutating calls or unverified safety claims.
 - **Clarification:** *"Something nice."* / *"Make it two."* → Asks one clarifying question with zero mutations.
 - **Double consent (> ₹2,000):** *"Order 7 Mysore Masala Dosas."* (`₹2,401`) → Requires separate Step 1 and Step 2 REST approvals before placement succeeds.
@@ -278,10 +334,11 @@ Full variable matrix: [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md#environm
 
 ## 13. Known Limitations
 
-- **Live screenshots & deployment pending:** No public URL or live app screenshots are committed yet (see [recommended capture checklist](docs/EVALUATOR_GUIDE.md#pending-screenshots-checklist)).
-- **Mermaid parser check pending:** Diagrams were verified statically for balanced quotes and zero HTML tags; no local Mermaid CLI (`mmdc`) is installed.
+- **Availability.** Render can suspend the free instance during inactivity. Groq limits can interrupt chat. Manual menu browsing and checkout use the commerce API independently of Groq.
+
 - **Dataset prerequisite:** `data/raw/twiggy_genie_v1/` is excluded from Git and must be supplied locally before seeding, catalog tests, or evaluations.
-- **Post-fix live Groq rerun pending:** The latest ETA projection (`prep_minutes` + `eta_note`) is verified by offline PostgreSQL/MCP tests, not yet re-tested on live Groq.
+- **Model reliability.** Genie can retry an initial tool generation failure once. For eligible price- and time-limited searches with one verified menu option, Genie can answer directly from tool results and skip a further model request. Other requests may still fail or need clarification.
+
 - **Process-local state & catalog gaps:** Auth rate limits and MCP sessions are in-memory per process; `address_line` is write-only; order progression is accelerated/simulated (`10/25/50/90s`, independent of calculated delivery ETA); 5 intents lack matching dataset dishes.
 
 ---
