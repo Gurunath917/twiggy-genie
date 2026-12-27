@@ -95,7 +95,24 @@ describe("Dining preferences integration", () => {
       expect(body.budget).toBe(450);
       expect(body.allergens).toEqual(["peanut", "dairy"]);
     });
-    expect(await screen.findByText("₹450")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Picked for your preferences" })).toBeInTheDocument();
+    expect(screen.getByText(/Preferred budget ₹450/)).toBeInTheDocument();
+  });
+
+  it("keeps edited preferences visible when saving fails", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/api/me")) {
+        if (init?.method === "PATCH") return new Response(null, { status: 500 });
+        return Response.json(INITIAL_USER);
+      }
+      return new Response(null, { status: 404 });
+    });
+    renderPrefs();
+    const budget = await screen.findByLabelText("Preferred budget (\u20b9)");
+    fireEvent.change(budget, { target: { value: "450" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.getByLabelText("Preferred budget (\u20b9)")).toHaveValue("450");
   });
 
   it("preserves existing saved coordinates when Advanced location settings stays collapsed", async () => {

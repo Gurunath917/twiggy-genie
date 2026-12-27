@@ -1,3 +1,4 @@
+import { useNavigate } from "react-router-dom";
 import { useAuth } from "../state/AuthContext";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useToast } from "../state/ToastContext";
@@ -12,6 +13,7 @@ export function PreferencesPage() {
   useDocumentTitle("Dining preferences | Twiggy Genie");
   const { user, updateProfile } = useAuth();
   const { notify } = useToast();
+  const navigate = useNavigate();
 
   if (!user) {
     return (
@@ -36,6 +38,7 @@ export function PreferencesPage() {
             onSave={async (payload) => {
               await updateProfile(payload);
               notify("Preferences saved.", "safe");
+              navigate("/", { replace: true });
             }}
           />
         </div>
