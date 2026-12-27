@@ -107,7 +107,7 @@ sequenceDiagram
         User->>Chat: Reply "Yes" (standalone raw user text)
         Chat->>DB: record_consent(step=1, chat_consent)
         opt total_amount > ₹2,000
-            Chat-->>UI: Step 1 recorded; reply "Yes" again in a new turn
+            Chat-->>UI: Step 1 recorded. Reply "Yes" again in a new turn.
             User->>Chat: Second standalone "Yes"
             Chat->>DB: record_consent(step=2, chat_consent)
         end
