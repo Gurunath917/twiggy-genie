@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import redact_sensitive_text
@@ -152,14 +152,38 @@ async def persist_chat_turn(
     user_message: str,
     assistant_message: str | None,
     tool_records: Sequence[ToolAuditRecord],
+    supersede_open_challenges: bool = False,
+    approval_idempotency: dict[str, object] | None = None,
+    approval_challenge: dict[str, object] | None = None,
 ) -> None:
     """Persist one completed or interrupted user turn inside a short transaction.
 
     Persists only redacted public text and sanitized tool audit summaries —
     never provider reasoning, discarded provisional model text, JWTs, API keys,
-    or raw exception traces. Never creates or modifies order consent.
+    or raw exception traces. Server-owned ``__approval_challenge`` rows (inserted
+    last so their ``id`` exceeds this turn's user/assistant rows) and
+    ``__approval_idempotency`` rows are excluded from LLM history replay.
     """
     async with session.begin():
+        if supersede_open_challenges:
+            await session.execute(
+                text(
+                    """
+                    UPDATE chat_messages
+                    SET tool_payload = jsonb_set(
+                        tool_payload,
+                        '{status}',
+                        to_jsonb(CAST('superseded' AS text)),
+                        false
+                    )
+                    WHERE user_id = :uid
+                      AND role = 'tool'
+                      AND tool_name = '__approval_challenge'
+                      AND tool_payload->>'status' = 'open'
+                    """
+                ),
+                {"uid": user_id},
+            )
         rows: list[ChatMessageRow] = [
             ChatMessageRow(
                 user_id=user_id,
@@ -187,6 +211,26 @@ async def persist_chat_turn(
                     content=redact_sensitive_text(assistant_message),
                     tool_name=None,
                     tool_payload=None,
+                )
+            )
+        if approval_idempotency is not None:
+            rows.append(
+                ChatMessageRow(
+                    user_id=user_id,
+                    role="tool",
+                    content='{"kind":"approval_idempotency"}',
+                    tool_name="__approval_idempotency",
+                    tool_payload=_redact_json_value(approval_idempotency),  # type: ignore[arg-type]
+                )
+            )
+        if approval_challenge is not None:
+            rows.append(
+                ChatMessageRow(
+                    user_id=user_id,
+                    role="tool",
+                    content='{"kind":"approval_challenge"}',
+                    tool_name="__approval_challenge",
+                    tool_payload=_redact_json_value(approval_challenge),  # type: ignore[arg-type]
                 )
             )
         session.add_all(rows)

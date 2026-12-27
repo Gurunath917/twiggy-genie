@@ -131,7 +131,7 @@ export function GenieComposer({
       <div className="tg-genie-composer-meta">
         <span id={hintId} className="tg-hint">
           <span className="tg-desk-shortcut">Enter to send · Shift+Enter for new line · </span>
-          Typing &ldquo;yes&rdquo; never approves an order.
+          Reply &ldquo;Yes&rdquo; to confirm an active preview, or use checkout.
         </span>
         {showCounter && (
           <span

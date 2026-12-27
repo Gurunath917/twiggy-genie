@@ -237,7 +237,7 @@ export function GeniePreviewReadyCard({
         </p>
       ) : (
         <p className="tg-genie-preview-note">
-          This preview has <strong>not</strong> placed an order or recorded approval. Complete explicit confirmation in checkout.
+          This preview has <strong>not</strong> placed an order or recorded approval. Reply <strong>&ldquo;Yes&rdquo;</strong> in chat to confirm, or approve explicitly in checkout.
         </p>
       )}
 
@@ -271,7 +271,7 @@ export function GeniePreviewReadyCard({
 
       {preview.requires_second_confirmation && (
         <p className="tg-genie-inline-warn" role="status">
-          Because this total is above <strong>₹2,000</strong>, checkout requires two separate explicit confirmation steps before placing the order.
+          Because this total is above <strong>₹2,000</strong>, two separate explicit confirmation steps are required before placing the order (reply <strong>&ldquo;Yes&rdquo;</strong> in two separate messages, or complete both steps in checkout).
         </p>
       )}
 

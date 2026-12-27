@@ -2,7 +2,7 @@
 
 **Twiggy Genie** is an AI-powered, safety-first conversational food-ordering platform built for the **India AI Open — Round 2 (AI Engineer — Build)** challenge. It pairs a conversational **Genie AI concierge** with a transactional **FastAPI** commerce API, an authenticated **MCP server** (`/mcp`) exposing eight typed tools, a responsive **React + Vite** web application, and **PostgreSQL 16**.
 
-> **Status:** Complete local implementation (**22 REST operations · 18 `/api` paths · 8 MCP tools · 14 app tables · 242 backend test methods · 19 frontend test files**). Public cloud deployment, live browser screenshots, and a post-fix live Groq rerun are pending.
+> **Status:** Complete local implementation (**22 REST operations · 18 `/api` paths · 8 MCP tools · 14 app tables · 251 backend test methods · 19 frontend test files / 116 tests**). Public cloud deployment, live browser screenshots, and a post-fix live Groq rerun are pending.
 
 ---
 
@@ -91,18 +91,30 @@ sequenceDiagram
     Chat->>DB: search_restaurants + get_menu + add_to_cart + preview_order
     DB-->>Chat: confirmation_id, fingerprint, total, travel + max prep ETA
     Chat-->>UI: SSE confirmation_created + verified summary + done
-    Note over User,API: Chat text & MCP tools CANNOT record consent
-    User->>UI: Approve Step 1 at /orders/confirm/:confirmationId
-    UI->>API: POST /api/orders/confirmations/{id}/consent (step=1)
-    alt total_amount > ₹2,000
-        API-->>UI: ready_to_place = false
-        User->>UI: Explicitly approve Step 2
-        UI->>API: POST /api/orders/confirmations/{id}/consent (step=2)
+    Note over User,API: LLM prose & MCP tools CANNOT grant consent
+    alt Natural-language chat confirmation (first-party POST /api/chat)
+        User->>Chat: Reply "Yes" (standalone raw user text)
+        Chat->>DB: record_consent(step=1, chat_consent)
+        opt total_amount > ₹2,000
+            Chat-->>UI: Step 1 recorded; reply "Yes" again in a new turn
+            User->>Chat: Second standalone "Yes"
+            Chat->>DB: record_consent(step=2, chat_consent)
+        end
+        Chat->>DB: Single txn: place_order, consume confirmation, empty cart
+        Chat-->>UI: SSE cart_updated + order_updated + done
+    else REST / Web Checkout (/orders/confirm/:confirmationId)
+        User->>UI: Approve Step 1 at /orders/confirm/:confirmationId
+        UI->>API: POST /api/orders/confirmations/{id}/consent (step=1)
+        alt total_amount > ₹2,000
+            API-->>UI: ready_to_place = false
+            User->>UI: Explicitly approve Step 2
+            UI->>API: POST /api/orders/confirmations/{id}/consent (step=2)
+        end
+        User->>UI: Place order
+        UI->>API: POST /api/orders { confirmation_id }
+        API->>DB: Single txn: create order, consume confirmation, empty cart
+        API-->>UI: 201 Created (status = PLACED)
     end
-    User->>UI: Place order
-    UI->>API: POST /api/orders { confirmation_id }
-    API->>DB: Single txn: create order, consume confirmation, empty cart
-    API-->>UI: 201 Created (status = PLACED)
 ```
 
 ---
@@ -239,8 +251,8 @@ Full variable matrix: [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md#environm
 | **Live Groq eval — initial 6 intents** ([report](eval/reports/live_eval_report.md)) | `2 PASS` · `3 INCONCLUSIVE` · `1 FAIL` | `10/18` calls; Intent 1 recommended dishes without creating a preview (`FAIL`); Intents 3 & 12 refused allergens without calling tools |
 | **Offline reassessment** ([report](eval/reports/live_eval_reassessment.md)) | `2 PASS` · `4 INCONCLUSIVE` | `0` Groq calls; re-scored saved responses with stricter grounding checks |
 | **Live Groq targeted recheck** ([report](eval/reports/live_eval_recheck.md)) | `1 PASS` · `3 INCONCLUSIVE` | `7/8` calls; stopped on HTTP `429 RATE_LIMITED` (Intent 1 previewed `₹272` safely; Intent 5 unexecuted) |
-| **Backend integration (`unittest`, 235 methods / 22 modules)** | **`235 / 235` PASS** (`354.736s`, `OK`) | Clean first-run sweep on `twiggy_genie_m12_test` (zero Groq calls), including `POST /api/eval/token` and real Streamable HTTP `/mcp` interop (`auto` + `legacy`). |
-| **Frontend regression (`Vitest`, 115 tests / 19 files)** | **`115 / 115` PASS** (`197.42s`, `EXIT=0`) | Clean first-run sweep from the immediately preceding audit on identical untouched frontend files; `typecheck`, `build`, and `npm audit` (`0` vulns) passed. |
+| **Backend integration (`unittest`, 251 methods / 24 modules)** | **`251 / 251` PASS** | Clean sweep on `twiggy_genie_m12_test` (zero Groq calls), incl. context-bound chat consent, `Idempotency-Key` replay protection, simulator, `POST /api/eval/token`, and `/mcp` interop. |
+| **Frontend regression (`Vitest`, 116 tests / 19 files)** | **`116 / 116` PASS** | Clean serial sweep (`--maxWorkers=1`), `typecheck`, `build`, and `npm audit` (`0` vulns) passed. |
 
 *(Full commands & test matrix: [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md#automated-test-inventory).)*
 
@@ -251,7 +263,7 @@ Full variable matrix: [docs/EVALUATOR_GUIDE.md](docs/EVALUATOR_GUIDE.md#environm
 - **Auth & isolation:** Argon2id password hashing, HS256 JWT validation (`sub`, `iss`, `aud`, `exp`, integer `iat`, live user check), IP rate limits on auth (`5/min` register, `10/min` login), MCP session binding (`403`/`404`), and write-only `address_line`.
 - **Dietary & allergen enforcement:** Deterministic compatibility across `veg`, `jain`, `egg`, and `nonveg`; egg allergy also blocks `veg_type=egg`; menu filters are tighten-only; budgets warn softly without blocking.
 - **Prompt-injection defenses:** Structural omission of restaurant `description` from MCP/agent/UI, untrusted-data prompt framing, sanitized chat history, strict tool argument allowlists, and response-mode checks blocking fabricated transaction claims. *(Reduces risk structurally; does not guarantee immunity.)*
-- **Explicit approval & accurate ETA:** Chat text and MCP tools cannot grant consent. Totals `≤ ₹2,000` require `1` REST approval; totals `> ₹2,000` require `2` separate REST approvals bound to a SHA-256 fingerprint (`300s` TTL). Travel ETA (haversine `20 km/h`, `5 min` min) is distinguished from total order ETA (`travel + max dish prep_minutes`); `get_menu` exposes `prep_minutes` alongside `eta_note`.
+- **Explicit approval & accurate ETA:** LLM prose, tool responses, injected restaurant descriptions, and MCP `place_order` arguments cannot grant consent. First-party Genie chat (`chat_consent`) records approval only from standalone affirmative raw user text tied to an active, server-issued, single-use `__approval_challenge` (`X-Genie-Thread-Id`, optional `X-Approval-Challenge`, zero intervening turns) and hashed `Idempotency-Key` replay protection (`1` step `≤ ₹2,000`; `2` distinct steps `> ₹2,000`, bound to SHA-256 fingerprint and `300s` TTL). Authenticated REST/web checkout (`rest_consent`) remains available as the explicit alternative. External `/mcp` preserves the exact `8` tools and still requires explicit REST/browser authorization (`mcp==2.4.1` `Context.elicit` is not treated as proof of human consent; external MCP-only placement is not claimed as fully verified). Travel ETA (haversine `20 km/h`, `5 min` min) is distinguished from total order ETA (`travel + max dish prep_minutes`); `get_menu` exposes `prep_minutes` alongside `eta_note`.
 
 ---
 

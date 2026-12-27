@@ -574,7 +574,11 @@ describe("M7.4 Live Genie Concierge integration", () => {
     expect(within(card).queryByText("Spice Garden")).not.toBeInTheDocument();
     expect(within(card).queryByText("Masala Dosa")).not.toBeInTheDocument();
 
-    // Typing "yes" / conversational approval MUST NOT call REST consent or place endpoints.
+    // Updated copy guides users to reply "Yes" in chat OR approve in checkout;
+    // client-side Genie UI never calls REST consent/place endpoints on its own.
+    expect(screen.getByText(/Reply “Yes” to confirm an active preview/i)).toBeInTheDocument();
+    expect(within(card).getByText(/in chat to confirm, or approve explicitly in checkout/i)).toBeInTheDocument();
+    expect(within(card).getByText(/in two separate messages, or complete both steps in checkout/i)).toBeInTheDocument();
     fireEvent.change(composer, { target: { value: "yes confirm place my order go ahead" } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     expect(await screen.findByText(/Please approve explicitly in checkout/i)).toBeInTheDocument();
@@ -693,5 +697,76 @@ describe("M7.4 Live Genie Concierge integration", () => {
     expect(screen.queryByText("₹999")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("1 items in basket")).not.toBeInTheDocument();
     expect(localStorage.length).toBe(0);
+  });
+
+  it("sends unique Idempotency-Key, single-use X-Approval-Challenge, and rotates X-Genie-Thread-Id on Clear", async () => {
+    const capturedHeaders: Array<{ idem: string | null; thread: string | null; challenge: string | null }> = [];
+    const CH_ID = "44444444-4444-4444-8444-444444444444";
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/me")) return jsonResponse(USER_A);
+      if (url.endsWith("/api/cart")) return jsonResponse(EMPTY_CART);
+      if (url.endsWith("/api/chat")) {
+        const h = new Headers(init?.headers);
+        capturedHeaders.push({
+          idem: h.get("Idempotency-Key"),
+          thread: h.get("X-Genie-Thread-Id"),
+          challenge: h.get("X-Approval-Challenge"),
+        });
+        const idx = capturedHeaders.length;
+        return makeSseResponse([
+          { event: "message_delta", data: { text: `Reply ${idx}` } },
+          {
+            event: "done",
+            data:
+              idx === 1
+                ? {
+                    turn_id: `t-${idx}`,
+                    tool_calls: 1,
+                    outcome: "final_answer",
+                    response_mode: "verified_mutation",
+                    approval_challenge_id: CH_ID,
+                  }
+                : {
+                    turn_id: `t-${idx}`,
+                    tool_calls: 0,
+                    outcome: "final_answer",
+                    response_mode: "general",
+                  },
+          },
+        ]);
+      }
+      return jsonResponse({});
+    });
+
+    renderWithAuth("/genie");
+    const composer = await screen.findByLabelText("Ask Genie about food, menus, your basket, or orders");
+
+    fireEvent.change(composer, { target: { value: "Preview my order" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect(await screen.findByText("Reply 1")).toBeInTheDocument();
+
+    fireEvent.change(composer, { target: { value: "Yes" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect(await screen.findByText("Reply 2")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Clear/i }));
+    fireEvent.change(composer, { target: { value: "Yes" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    expect(await screen.findByText("Reply 3")).toBeInTheDocument();
+
+    expect(capturedHeaders).toHaveLength(3);
+    expect(capturedHeaders[0].idem).toBeTruthy();
+    expect(capturedHeaders[1].idem).toBeTruthy();
+    expect(capturedHeaders[2].idem).toBeTruthy();
+    expect(new Set(capturedHeaders.map((h) => h.idem)).size).toBe(3);
+
+    expect(capturedHeaders[0].challenge).toBeNull();
+    expect(capturedHeaders[1].challenge).toBe(CH_ID);
+    expect(capturedHeaders[2].challenge).toBeNull();
+
+    expect(capturedHeaders[0].thread).toBeTruthy();
+    expect(capturedHeaders[1].thread).toBe(capturedHeaders[0].thread);
+    expect(capturedHeaders[2].thread).not.toBe(capturedHeaders[0].thread);
   });
 });

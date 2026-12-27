@@ -21,7 +21,13 @@ def _cors(app: ASGIApp, *, origins: list[str]) -> ASGIApp:
         allow_origins=origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "Idempotency-Key",
+            "X-Genie-Thread-Id",
+            "X-Approval-Challenge",
+        ],
     )
     mcp = CORSMiddleware(
         app,

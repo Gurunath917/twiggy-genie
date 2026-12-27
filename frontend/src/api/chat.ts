@@ -113,6 +113,7 @@ export interface ChatDonePayload {
   tool_calls: number;
   outcome: ChatOutcome;
   response_mode: ResponseMode;
+  approval_challenge_id?: string;
 }
 
 export type GenieSseEvent =
@@ -481,16 +482,20 @@ export function parseGenieSseFrame(frame: RawSseFrame): ParsedSseEventResult {
       ) {
         return { kind: "invalid", eventName: frame.event, reason: "invalid_payload" };
       }
+      const doneData: ChatDonePayload = {
+        turn_id: parsed.turn_id,
+        tool_calls: parsed.tool_calls,
+        outcome: parsed.outcome as ChatOutcome,
+        response_mode: parsed.response_mode as ResponseMode,
+      };
+      if (isValidUuid(parsed.approval_challenge_id)) {
+        doneData.approval_challenge_id = parsed.approval_challenge_id;
+      }
       return {
         kind: "event",
         event: {
           type: "done",
-          data: {
-            turn_id: parsed.turn_id,
-            tool_calls: parsed.tool_calls,
-            outcome: parsed.outcome as ChatOutcome,
-            response_mode: parsed.response_mode as ResponseMode,
-          },
+          data: doneData,
         },
       };
     }
@@ -532,6 +537,9 @@ export interface StreamChatOptions {
   signal: AbortSignal;
   onEvent: (event: GenieSseEvent) => void;
   onInvalidFrame?: (eventName: string, reason: "malformed_json" | "invalid_payload") => void;
+  idempotencyKey?: string;
+  threadId?: string;
+  approvalChallengeId?: string;
 }
 
 /**
@@ -608,15 +616,26 @@ export async function streamChatTurn(
     throw new ApiError(401, "UNAUTHENTICATED", "Your session has expired. Please sign in again.");
   }
 
+  const requestHeaders: Record<string, string> = {
+    Accept: "text/event-stream",
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${token}`,
+  };
+  if (options.idempotencyKey) {
+    requestHeaders["Idempotency-Key"] = options.idempotencyKey;
+  }
+  if (options.threadId) {
+    requestHeaders["X-Genie-Thread-Id"] = options.threadId;
+  }
+  if (options.approvalChallengeId) {
+    requestHeaders["X-Approval-Challenge"] = options.approvalChallengeId;
+  }
+
   let response: Response;
   try {
     response = await fetch(`${getApiBaseUrl()}/api/chat`, {
       method: "POST",
-      headers: {
-        Accept: "text/event-stream",
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
+      headers: requestHeaders,
       body: JSON.stringify({ message: normalized }),
       signal: options.signal,
     });

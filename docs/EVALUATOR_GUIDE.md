@@ -197,8 +197,8 @@ twiggy-genie/
 │   │   ├── mcp/                 # context, server, tools (8 CommerceTool handlers)
 │   │   ├── models/              # 14 ORM tables + enums
 │   │   ├── schemas/             # Pydantic request/response contracts
-│   │   └── services/            # auth, availability, cart, chat, compatibility, eta, menu, order, profile, restaurant, seed
-│   └── tests/                   # 21 unittest modules (231 methods)
+│   │   └── services/            # auth, availability, cart, chat, chat_consent, compatibility, eta, menu, order, order_simulator, profile, restaurant, seed
+│   └── tests/                   # 24 unittest modules (251 methods)
 ├── frontend/
 │   ├── .env.example
 │   ├── package.json
@@ -212,7 +212,7 @@ twiggy-genie/
 │       ├── state/               # Auth, Cart, Genie, Toast, tokenStorage
 │       ├── styles/              # tokens, layout, discovery, auth, commerce, genie
 │       ├── utils/               # assets, constants, format, safeText
-│       └── test/                # 19 Vitest files (115 tests)
+│       └── test/                # 19 Vitest files (116 tests)
 ├── eval/
 │   ├── evaluators.py            # Deterministic expect-key & safety evaluators
 │   ├── run_eval.py              # --mode mock | live evaluation runner
@@ -234,7 +234,11 @@ twiggy-genie/
   - **Restart recovery:** Because eligibility derives from persisted `orders.placed_at`, overdue orders resume automatically after downtime and step through every required intermediate `OrderEvent` chronologically (recording the actual execution timestamp, never fabricating past timestamps).
   - **ETA vs simulator timing:** Simulated progression is intentionally accelerated for demonstration and is completely independent of the calculated delivery ETA (`travel_minutes + max dish prep_minutes`).
   - **How evaluators observe progression:** Place an order via REST, MCP, or `/orders/confirm/:id`, then poll `GET /api/orders/{id}`, call MCP `track_order`, or stay on `/orders/{id}` in the web UI (which auto-refreshes every `15s` until terminal status).
-- **Consent & double confirmation:** Preview creates a single-use confirmation (`300s` default TTL) with a 64-character SHA-256 `order_fingerprint`. Placement requires authenticated REST consent: **1 step** for totals `≤ ₹2,000`, **2 separate steps** strictly above `₹2,000` (e.g., `₹2,001`). Cart edits, expiry, or live price drift invalidate pending approvals.
+- **Consent, natural-language confirmation, & double confirmation:** Preview creates a single-use confirmation (`300s` default TTL) with a 64-character SHA-256 `order_fingerprint`. Placement requires verified explicit consent via either:
+  - **First-party Genie chat (`chat_consent`, [chat_consent.py](../backend/app/services/chat_consent.py)):** Deterministic standalone affirmative check directly on raw authenticated `POST /api/chat` user text (`"Yes"`, `"Yes, please"`, `"Confirm order"`, etc.; negatives, conditionals, quotes, questions, and multi-line inputs are rejected; zero LLM calls). Consent binds strictly to a **server-issued, single-use `__approval_challenge`** stored in `chat_messages` (`role='tool'`, excluded from LLM replay) for that exact `confirmation_id`, `order_fingerprint`, `total_amount`, approval `step`, and hashed `X-Genie-Thread-Id` (rotated on clear/reload/new tab) with **zero intervening user/assistant turns** (topic switches like desserts or a prior `"No"` supersede the challenge). Optional `X-Approval-Challenge` header fails closed on mismatch, and hashed `Idempotency-Key` records (`__approval_idempotency`) ensure sequential or concurrent retries of a Step-1 request replay the Step-1 result without granting Step 2 or placing an order. Atomic challenge consumption serializes on `user_profiles FOR UPDATE`. Orders `≤ ₹2,000` place in 1 step; orders `> ₹2,000` require 2 distinct steps with separate challenges and request identities.
+  - **Authenticated REST / web checkout (`rest_consent`):** `POST /api/orders/confirmations/{confirmation_id}/consent` (`step=1`, and separate `step=2` above `₹2,000`) or `/orders/confirm/:confirmationId`. Out-of-band REST/MCP previews and REST Step 1 are **never** auto-approved by an unbound chat `"Yes"`; `chat Step 1 → REST Step 2 + POST /api/orders` preserves `chat_consent` and enforces the exact same DB invariants.
+  - **External `/mcp` compatibility (`mcp==2.4.1`):** All **8** required MCP tools remain unchanged, and MCP `place_order` still rejects unconsented confirmations (`CONSENT_REQUIRED` / `SECOND_CONSENT_REQUIRED`) with **zero** bypass for `POST /api/eval/token` users. Because `mcp==2.4.1` `Context.elicit` does not prove human consent when answered by an LLM agent client and many automated clients do not advertise elicitation capability, external MCP clients require explicit REST/browser authorization; **external MCP-only placement is not claimed as fully verified.**
+  - Cart edits, expiry, ownership mismatches, or live price drift invalidate pending approvals on every channel.
 
 ---
 
@@ -348,7 +352,7 @@ CLI flags verified in [eval/run_eval.py](../eval/run_eval.py): `--mode {mock,liv
 
 ## Automated Test Inventory
 
-Static AST count across [backend/tests](../backend/tests/) (**23 modules, 242 `unittest` methods**) plus **19 Vitest files (115 tests)** in [frontend/src/test](../frontend/src/test/):
+Static AST count across [backend/tests](../backend/tests/) (**24 modules, 251 `unittest` methods**) plus **19 Vitest files (116 tests)** in [frontend/src/test](../frontend/src/test/):
 
 | Backend Module | Methods | Scope |
 | --- | ---: | --- |
@@ -364,10 +368,10 @@ Static AST count across [backend/tests](../backend/tests/) (**23 modules, 242 `u
 | `test_mcp_foundation.py` / `test_mcp_tools.py` / `test_mcp_orders.py` | 11 / 15 / 11 | `/mcp` auth/ownership, 8 tools, thresholds, isolation |
 | `test_llm_client.py` | 18 | Provider client hardening, redirects, streaming, JSON |
 | `test_agent_orchestrator.py` | 28 | Loop bounds, projections, ETA semantics, consent, fallback |
-| `test_chat.py` | 8 | `POST /api/chat` SSE, persistence, redaction, concurrency |
+| `test_chat.py` / `test_chat_consent.py` | 8 / 9 | `POST /api/chat` SSE, persistence, redaction, concurrency; context-bound approval challenges, topic switch, tab/clear/reload isolation, `Idempotency-Key` replay safety, `> ₹2,000` two-turn |
 | `test_eval_harness.py` | 15 | Evaluators, mock/live safety, injection checks |
 | `test_eval_token.py` | 4 | `POST /api/eval/token` mappings, validation, isolation, rate limit, real `/mcp` interop |
-| **Total Backend** | **242** | **23 modules** |
+| **Total Backend** | **251** | **24 modules** |
 
 Detailed evaluation artifacts live in [eval/reports/](../eval/reports/):
 - [mock_eval_report.md](../eval/reports/mock_eval_report.md) — `35 PASS`, `0 FAIL`, `5 INCONCLUSIVE` (catalog gaps), `8/8` injection restaurants PASS, `> ₹2,000` consent PASS (`0` Groq calls).

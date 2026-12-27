@@ -69,7 +69,10 @@ _ACTIVE_CART_STATUS = "ACTIVE"
 _MAX_ITEM_QUANTITY = 50
 _SECOND_CONFIRMATION_THRESHOLD = 2000
 _REST_CONSENT_CHANNEL = "rest_consent"
-_ALLOWED_CONSENT_CHANNELS: frozenset[str] = frozenset({_REST_CONSENT_CHANNEL})
+_CHAT_CONSENT_CHANNEL = "chat_consent"
+_ALLOWED_CONSENT_CHANNELS: frozenset[str] = frozenset(
+    {_REST_CONSENT_CHANNEL, _CHAT_CONSENT_CHANNEL}
+)
 _SNAPSHOT_ITEM_KEYS: frozenset[str] = frozenset({"dish_id", "name", "quantity", "unit_price"})
 
 # Centralized guarded state machine for order lifecycle transitions.
@@ -125,7 +128,7 @@ _CONSENT_STEP2_UPDATE_SQL = text(
       AND order_confirmations.total_amount > :threshold
       AND order_confirmations.first_consented_at IS NOT NULL
       AND order_confirmations.second_consented_at IS NULL
-      AND order_confirmations.consent_channel = :channel
+      AND order_confirmations.consent_channel IN (:ch_rest, :ch_chat)
       AND order_confirmations.created_at <= order_confirmations.first_consented_at
       AND order_confirmations.first_consented_at < order_confirmations.expires_at
       AND order_confirmations.first_consented_at <= clk.ts
@@ -153,7 +156,7 @@ _CLAIM_ORDER_CONFIRMATION_SQL = text(
       AND order_confirmations.consumed_at IS NULL
       AND order_confirmations.total_amount >= 0
       AND order_confirmations.requires_second_confirmation = (order_confirmations.total_amount > :threshold)
-      AND order_confirmations.consent_channel = :channel
+      AND order_confirmations.consent_channel IN (:ch_rest, :ch_chat)
       AND order_confirmations.first_consented_at IS NOT NULL
       AND order_confirmations.created_at <= order_confirmations.first_consented_at
       AND order_confirmations.first_consented_at < order_confirmations.expires_at
@@ -1047,6 +1050,7 @@ async def record_consent(
     confirmation_id: UUID,
     payload: OrderConsentRequest,
     *,
+    consent_channel: str = _REST_CONSENT_CHANNEL,
     now: datetime | None = None,
 ) -> OrderConsentResponse:
     """Record explicit step-1 or step-2 user consent on an active PENDING confirmation.
@@ -1054,6 +1058,8 @@ async def record_consent(
     now, when supplied for tests, controls simulated IST restaurant availability only;
     confirmation lifetime and consent timestamps always use PostgreSQL clock_timestamp().
     """
+    if consent_channel not in _ALLOWED_CONSENT_CHANNELS:
+        raise ValueError("Unsupported consent channel.")
     fixed_availability_now = resolve_ist_now(now) if now is not None else None
     try:
         async with session.begin():
@@ -1133,7 +1139,7 @@ async def record_consent(
                         "cid": confirmation.confirmation_id,
                         "uid": user_id,
                         "pending_status": ConfirmationStatusEnum.PENDING.value,
-                        "channel": _REST_CONSENT_CHANNEL,
+                        "channel": consent_channel,
                         "threshold": _SECOND_CONFIRMATION_THRESHOLD,
                     },
                 )
@@ -1145,7 +1151,8 @@ async def record_consent(
                         "cid": confirmation.confirmation_id,
                         "uid": user_id,
                         "pending_status": ConfirmationStatusEnum.PENDING.value,
-                        "channel": _REST_CONSENT_CHANNEL,
+                        "ch_rest": _REST_CONSENT_CHANNEL,
+                        "ch_chat": _CHAT_CONSENT_CHANNEL,
                         "threshold": _SECOND_CONFIRMATION_THRESHOLD,
                     },
                 )
@@ -1307,7 +1314,8 @@ async def place_order(
                     "order_id": order_id,
                     "pending_status": ConfirmationStatusEnum.PENDING.value,
                     "consumed_status": ConfirmationStatusEnum.CONSUMED.value,
-                    "channel": _REST_CONSENT_CHANNEL,
+                    "ch_rest": _REST_CONSENT_CHANNEL,
+                    "ch_chat": _CHAT_CONSENT_CHANNEL,
                     "threshold": _SECOND_CONFIRMATION_THRESHOLD,
                 },
             )

@@ -102,6 +102,13 @@ function nextLocalId(prefix: string): string {
   return `${prefix}-${localIdSeq}`;
 }
 
+function generateOpaqueId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `tg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`;
+}
+
 function updateAssistantById(
   list: GenieConversationMessage[],
   assistantId: string,
@@ -152,6 +159,8 @@ export function GenieProvider({ children }: { children: ReactNode }) {
   const activeTurnMutatedRef = useRef(false);
   const activeTurnStopReasonRef = useRef<"user" | "unmount" | null>(null);
   const inFlightLockRef = useRef(false);
+  const threadIdRef = useRef<string>(generateOpaqueId());
+  const pendingApprovalChallengeRef = useRef<string | null>(null);
   const lastAnnRef = useRef("");
 
   userIdRef.current = userId;
@@ -181,6 +190,8 @@ export function GenieProvider({ children }: { children: ReactNode }) {
     activeTurnMutatedRef.current = false;
     activeTurnStopReasonRef.current = null;
     inFlightLockRef.current = false;
+    threadIdRef.current = generateOpaqueId();
+    pendingApprovalChallengeRef.current = null;
     setGenieTurnActive(false);
     setReconciliationPending(false);
     setIsBusy(false);
@@ -219,9 +230,11 @@ export function GenieProvider({ children }: { children: ReactNode }) {
 
   const clearVisibleConversation = useCallback(() => {
     if (inFlightLockRef.current) return;
+    threadIdRef.current = generateOpaqueId();
+    pendingApprovalChallengeRef.current = null;
     setMessages([]);
     setComposerError(null);
-    announce("Visible conversation cleared. Saved conversation context is unchanged.");
+    announce("Visible conversation cleared. Pending chat approval prompts were reset.");
   }, [announce]);
 
   const sendMessage = useCallback(
@@ -254,6 +267,12 @@ export function GenieProvider({ children }: { children: ReactNode }) {
         setComposerError("Please sign in to ask Genie.");
         return false;
       }
+
+      // Capture and consume the single-use challenge ID for this exact user action.
+      const capturedChallengeId = pendingApprovalChallengeRef.current;
+      pendingApprovalChallengeRef.current = null;
+      const turnThreadId = threadIdRef.current;
+      const turnIdempotencyKey = generateOpaqueId();
 
       // Synchronous turn lock prevents duplicate submissions before React re-renders.
       inFlightLockRef.current = true;
@@ -309,6 +328,7 @@ export function GenieProvider({ children }: { children: ReactNode }) {
       let sawTerminalDone = false;
       let lastErrorMessage: string | null = null;
       let donePayload: ChatDonePayload | null = null;
+      let receivedChallengeId = "";
       let invalidFrameSeen = false;
       let invalidCommerceSeen = false;
 
@@ -524,6 +544,7 @@ export function GenieProvider({ children }: { children: ReactNode }) {
           case "done": {
             sawTerminalDone = true;
             donePayload = event.data;
+            receivedChallengeId = event.data.approval_challenge_id ?? "";
             if (
               event.data.outcome === "uncertain_mutation" ||
               event.data.response_mode === "unknown_mutation"
@@ -548,6 +569,9 @@ export function GenieProvider({ children }: { children: ReactNode }) {
       try {
         const result = await streamChatTurn(message, {
           signal: controller.signal,
+          idempotencyKey: turnIdempotencyKey,
+          threadId: turnThreadId,
+          approvalChallengeId: capturedChallengeId ?? undefined,
           onEvent: handleEvent,
           onInvalidFrame: (eventName) => {
             if (!isCurrentTurn() || sawTerminalDone) return;
@@ -570,6 +594,14 @@ export function GenieProvider({ children }: { children: ReactNode }) {
         });
 
         if (!isCurrentTurn()) return false;
+
+        if (
+          result.sawDone &&
+          !result.sawMalformedTerminal &&
+          receivedChallengeId
+        ) {
+          pendingApprovalChallengeRef.current = receivedChallengeId;
+        }
 
         if (!result.sawDone || result.sawMalformedTerminal) {
           // Stream ended without a single valid terminal `done`: always treat as potentially

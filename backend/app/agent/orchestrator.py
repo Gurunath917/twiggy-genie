@@ -454,17 +454,42 @@ def _describe_verified_outcome(tool: str, structured: dict[str, Any]) -> str:
         return f"Order {order.get('id')} has been cancelled (status: {order.get('status')})."
     if tool == "preview_order":
         lines = [
-            f"Order preview created (confirmation_id: {structured.get('confirmation_id')}) "
+            f"Order preview ready (confirmation_id: {structured.get('confirmation_id')}) "
             f"for dish subtotal ₹{structured.get('total_amount')} "
             f"(ETA: {structured.get('eta_minutes')} min"
             f"{' estimated' if structured.get('eta_is_estimated') else ''}, "
             f"expires in {structured.get('expires_in_seconds')}s).",
-            f"Preview is not consent. Approve explicitly via {structured.get('consent_url')}.",
         ]
+        items = structured.get("items") or []
+        if isinstance(items, list) and items:
+            item_parts = [
+                f"{item.get('quantity')}x {item.get('dish_id')} (₹{item.get('unit_price')} each)"
+                for item in items
+                if isinstance(item, dict)
+            ]
+            if item_parts:
+                lines.append(f"Items: {', '.join(item_parts)}.")
+        warnings = structured.get("warnings") or []
+        if isinstance(warnings, list) and warnings:
+            warn_parts = [
+                str(w.get("message") or w.get("code") or "WARNING")
+                for w in warnings
+                if isinstance(w, dict)
+            ]
+            if warn_parts:
+                lines.append(f"Warnings: {'; '.join(warn_parts)}.")
+        lines.append("Preview is not consent.")
         if structured.get("requires_second_confirmation"):
             lines.append(
                 "Because the total exceeds ₹2,000, two separate explicit approval steps "
-                "(step 1 and step 2) are required before the order can be placed."
+                "(step 1 and step 2) are required before the order can be placed. "
+                "Reply \"Yes\" here to record Step 1 (then \"Yes\" again in a new message "
+                f"for Step 2), or approve explicitly via {structured.get('consent_url')}."
+            )
+        else:
+            lines.append(
+                "Would you like me to place this order? Reply \"Yes\" here or approve "
+                f"explicitly via {structured.get('consent_url')}."
             )
         return " ".join(lines)
     if tool == "add_to_cart":
