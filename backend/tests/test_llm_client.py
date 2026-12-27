@@ -161,6 +161,43 @@ class TestLLMClient(unittest.IsolatedAsyncioTestCase):
     def messages(self):
         return [SystemMessage(content="You are Genie."), UserMessage(content="Order dinner.")]
 
+    async def test_initial_tool_failure_retries_only_model_once(self):
+        replies = iter([
+            httpx.Response(400, json={"error": {"code": "tool_use_failed", "failed_generation": BODY_MARKER}}),
+            httpx.Response(200, json=completion(content="OK")),
+        ])
+        recorder = Recorder(lambda req: next(replies))
+        client = LLMClient.from_settings(get_settings(), transport=httpx.MockTransport(recorder),
+                                         retry_initial_tool_failure=True)
+        self.addAsyncCleanup(client.aclose)
+        with self.assertLogs("twiggy_genie.agent", level="WARNING") as logs:
+            result = await client.complete(self.messages(), tools=manifest())
+        self.assertEqual(result.text, "OK")
+        first, second = [json.loads(r.content) for r in recorder.requests]
+        self.assertEqual(second, {**first, "temperature": 0.2})
+        self.assertNotIn(BODY_MARKER, str(logs.output))
+
+    async def test_retry_bound_and_exclusions(self):
+        for status, code, enabled, history, choice, count in [
+            (400, "tool_use_failed", True, False, "auto", 2),
+            (400, "tool_use_failed", False, False, "auto", 1),
+            (400, "tool_use_failed", True, True, "auto", 1),
+            (400, "tool_use_failed", True, False, "none", 1),
+            (400, "invalid_request", True, False, "auto", 1),
+            (429, "tool_use_failed", True, False, "auto", 1),
+        ]:
+            with self.subTest(status=status, code=code, enabled=enabled, history=history, choice=choice):
+                recorder = Recorder(lambda req: httpx.Response(status, json={"error": {"code": code}}))
+                client = LLMClient.from_settings(get_settings(), transport=httpx.MockTransport(recorder),
+                                                 retry_initial_tool_failure=enabled)
+                self.addAsyncCleanup(client.aclose)
+                messages = self.messages()
+                if history:
+                    messages.append(ToolResultMessage(tool_call_id="x", content="{}"))
+                with self.assertRaises(LLMError):
+                    await client.complete(messages, tools=manifest(), tool_choice=choice)
+                self.assertEqual(len(recorder.requests), count)
+
     async def error(self, coroutine, category):
         with self.assertRaises(LLMError) as caught:
             await coroutine

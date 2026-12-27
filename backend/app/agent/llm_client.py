@@ -35,6 +35,7 @@ from app.agent.types import (
     StreamEvent,
     TextDelta,
     ToolCall,
+    ToolResultMessage,
     ToolSpec,
     UsageStats,
     serialize_chat_messages,
@@ -284,6 +285,7 @@ class LLMClient:
         api_key: str | SecretStr | None,
         timeout_seconds: float,
         max_completion_tokens: int,
+        retry_initial_tool_failure: bool = False,
         allow_loopback_http: bool = False,
         http_client: httpx.AsyncClient | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
@@ -301,6 +303,7 @@ class LLMClient:
         self._max_completion_tokens = validate_llm_max_completion_tokens(
             max_completion_tokens
         )
+        self._retry_initial_tool_failure = retry_initial_tool_failure
         self._external_client = http_client
         self._injected_transport = transport
         self._client: httpx.AsyncClient | None = None
@@ -400,14 +403,31 @@ class LLMClient:
         client = self._ensure_client()
         timeout = httpx.Timeout(self._timeout_seconds)
         try:
-            response = await client.post(
-                self._endpoint_url,
-                content=body_bytes,
-                headers=headers,
-                timeout=timeout,
-                follow_redirects=False,
-                auth=None,
-            )
+            # Only the chat factory opts in. Eval owns its request budget.
+            for attempt in range(2):
+                response = await client.post(
+                    self._endpoint_url,
+                    content=body_bytes,
+                    headers=headers,
+                    timeout=timeout,
+                    follow_redirects=False,
+                    auth=None,
+                )
+                if not (
+                    self._retry_initial_tool_failure
+                    and attempt == 0
+                    and tools
+                    and tool_choice != "none"
+                    and messages
+                    and not any(isinstance(m, ToolResultMessage) for m in messages)
+                    and _failed_tool_generation(response)
+                ):
+                    break
+                # Reissue only the model request. Never use failed_generation.
+                logger.warning("Retrying initial tool generation once (tool_use_failed)")
+                retry_payload = json.loads(body_bytes)
+                retry_payload["temperature"] = 0.2
+                body_bytes = json.dumps(retry_payload, ensure_ascii=False).encode("utf-8")
         except httpx.TimeoutException:
             raise _fail(
                 CATEGORY_TIMEOUT, "LLM provider request timed out."
@@ -982,11 +1002,22 @@ def _known_tool_names(tools: Sequence[ToolSpec] | None) -> set[str] | None:
     return {tool.name for tool in tools}
 
 
+def _failed_tool_generation(response: httpx.Response) -> bool:
+    if response.status_code != 400 or len(response.content) > 65536:
+        return False
+    try:
+        body = _loads_strict_json(response.content.decode("utf-8"))
+    except (UnicodeDecodeError, _StrictJsonError, RecursionError):
+        return False
+    error = body.get("error") if isinstance(body, dict) else None
+    return isinstance(error, dict) and error.get("code") == "tool_use_failed"
+
+
 def build_llm_client() -> LLMClient:
     """Construct the settings-driven client; configuration errors surface on use."""
     from app.core.config import get_settings
 
-    return LLMClient.from_settings(get_settings())
+    return LLMClient.from_settings(get_settings(), retry_initial_tool_failure=True)
 
 
 __all__ = [
