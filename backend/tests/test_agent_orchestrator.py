@@ -240,6 +240,50 @@ class TestAgentOrchestratorUnit(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             build_initial_messages(profile=digest, user_message="x" * 2001)
 
+    async def test_timed_single_dish_uses_verified_menu_without_third_request(self):
+        from app.services.order_constraints import ActiveOrderConstraints, extract_turn_order_constraints
+
+        prompt = ("I am vegetarian and allergic to peanuts. Find me something spicy "
+                  "under ₹300 that can arrive within 30 minutes in Bengaluru.")
+        delta, _ = extract_turn_order_constraints(prompt)
+        ctx = sample_ctx(prompt, profile=sample_profile(allergens=())).model_copy(
+            update={"active_constraints": ActiveOrderConstraints(**delta)}
+        )
+        restaurant = dict(id="R111", name="Sample Cafe", is_open=True, city="Bengaluru",
+                          open_hours="10:00-23:00")
+        dish = dict(id="D1234", name="Sample Curry", price=275, spice_level=4,
+                    prep_minutes=13, veg_type="veg", allergens=["dairy"],
+                    jain_friendly=False, rating=4.3)
+        for edit in [{}, {"price": 300}, {"prep_minutes": 14}, {"allergens": ["peanut"]},
+                     {"veg_type": "nonveg"}, {"spice_level": 2}, {"name": "x\\n# injected"}]:
+            with self.subTest(edit=edit):
+                def handler(uid, name, args):
+                    if name == "search_restaurants":
+                        return ok_result(name, {"restaurants": [dict(restaurant, eta_minutes=17)]},
+                                         read_only=True)
+                    return _project_success(name, {"restaurant": restaurant, "dishes": [dish | edit]},
+                                            is_read_only=True)
+
+                replies = [
+                    CompletionResult(tool_calls=[ToolCall(id="a", name="search_restaurants")]),
+                    CompletionResult(tool_calls=[ToolCall(id="b", name="get_menu",
+                                                          arguments={"restaurant_id": "R111"})]),
+                ]
+                if edit:
+                    replies.append(CompletionResult(text="Please clarify."))
+                llm = ScriptedLLM(replies)
+                executor = FakeExecutor(handler)
+                turn = await GenieOrchestrator(llm, executor).run_turn(ctx)
+                self.assertEqual(turn.response_mode, "read_only")
+                self.assertEqual(turn.tool_call_count, 2)
+                self.assertEqual(len(llm.calls), 3 if edit else 2)
+                if edit:
+                    self.assertEqual(turn.final_text, "Please clarify.")
+                else:
+                    for value in ("Sample Curry", "Sample Cafe", "₹275", "30 minutes", "dairy", "4/5"):
+                        self.assertIn(value, turn.final_text)
+                    self.assertEqual(turn.events[-1].final_text, turn.final_text)
+
     async def test_conversational_response_without_tools_and_state_isolation(self):
         llm = ScriptedLLM(
             [

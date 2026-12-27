@@ -803,6 +803,7 @@ def _menu_satisfies_discovery(
     constraints: _DiscoveryConstraints,
     result: ToolExecutionResult,
     verified_restaurants: dict[str, dict[str, Any]],
+    *, minimum: int = MIN_DISCOVERY_SYNTHESIS_DISHES,
 ) -> bool:
     """Verify from authoritative tool results + visible shortlist that options suffice."""
     if not verified_restaurants or not result.ok or result.tool != "get_menu":
@@ -899,9 +900,72 @@ def _menu_satisfies_discovery(
         ):
             continue
         matched += 1
-        if matched >= MIN_DISCOVERY_SYNTHESIS_DISHES:
+        if matched >= minimum:
             return True
     return False
+
+
+def _single_menu_answer(
+    ctx: AgentContext,
+    constraints: _DiscoveryConstraints | None,
+    menu: ToolExecutionResult,
+    restaurants: dict[str, dict[str, Any]],
+) -> str | None:
+    """Give one factual menu option for a simple, timed, price-limited search."""
+    active = ctx.active_constraints
+    if (
+        constraints is None or active is None or constraints.max_eta_minutes is None
+        or (constraints.price_below is None and constraints.max_price is None)
+        or constraints.target_city.casefold() != ctx.profile.city.casefold()
+        or active.max_total is not None or active.max_total_below is not None
+        or not re.search(r"\b(?:something|one dish|a dish|one option)\b", ctx.user_message, re.I)
+        or re.search(r"\b(?:best|fastest|cheapest|cheaper|instead|why|also|list|how many|options|ingredients|calories)\b", ctx.user_message, re.I)
+    ):
+        return None
+    restaurant = menu.structured.get("restaurant")
+    dishes = menu.structured.get("dishes")
+    if not isinstance(restaurant, dict) or not isinstance(dishes, list) or len(dishes) != 1:
+        return None
+    rid = restaurant.get("id")
+    row = restaurants.get(rid) if isinstance(rid, str) else None
+    if not row or row.get("is_open") is not True or row.get("city") != restaurant.get("city"):
+        return None
+    if not _menu_satisfies_discovery(constraints, menu, restaurants, minimum=1):
+        return None
+    dish = dishes[0]
+    if not isinstance(dish, dict) or json.loads(menu.model_payload_json)["dishes"] != dishes:
+        return None
+    travel, prep = row["eta_minutes"], dish["prep_minutes"]
+    price, spice = dish["price"], dish.get("spice_level")
+    if type(spice) is not int or not 0 <= spice <= 5 or prep <= 0 or price <= 0:
+        return None
+    allergens = set(dish["allergens"])
+    if (
+        (active.price_below is not None and price >= active.price_below)
+        or (active.max_price is not None and price > active.max_price)
+        or (active.max_eta_minutes is not None and travel + prep > active.max_eta_minutes)
+        or (active.spice_min is not None and spice < active.spice_min)
+        or (active.spice_max is not None and spice > active.spice_max)
+        or (active.veg_only and dish["veg_type"] != "veg")
+        or (active.jain_friendly and not dish.get("jain_friendly"))
+        or allergens.intersection(active.exclude_allergens)
+        or ("egg" in active.exclude_allergens and dish["veg_type"] == "egg")
+    ):
+        return None
+    names = (dish.get("name"), restaurant.get("name"))
+    if any(not isinstance(n, str) or not re.fullmatch(r"[\w &()'.,-]{1,80}", n) for n in names):
+        return None
+    diet = {"veg": "Vegetarian", "nonveg": "Non-vegetarian", "egg": "Egg"}.get(dish.get("veg_type"))
+    if not diet:
+        return None
+    listed = ", ".join(sorted(allergens)) or "none"
+    text = (
+        f"One menu option from {names[1]} is {names[0]} (₹{price}). "
+        f"{diet}, spice {spice}/5. Estimated delivery in {travel + prep} minutes "
+        f"({travel} travel + {prep} preparation). "
+        f"Listed allergens: {listed}. The menu cannot rule out cross-contact."
+    )
+    return None if _detect_unverified_claims(text, set()) else redact_sensitive_text(text)
 
 
 class GenieOrchestrator:
@@ -1480,28 +1544,38 @@ class GenieOrchestrator:
             # Skip the redundant final LLM call when a clean preview_order
             # completes the requested ordering workflow (model prose would be
             # discarded in favor of _summarize_verified_actions anyway).
-            if _is_terminal_preview_eligible(
+            direct_answer = None
+            if (
+                [(r.tool, r.status) for r in tool_records]
+                == [("search_restaurants", "ok"), ("get_menu", "ok")]
+                and not verified_mutating_tools and not rejected_mutators
+            ):
+                direct_answer = _single_menu_answer(
+                    ctx, discovery_constraints, result, verified_restaurants_by_id
+                )
+            if direct_answer or _is_terminal_preview_eligible(
                 user_message=normalized_message,
                 tool_records=tool_records,
                 verified_successes=verified_successes,
                 verified_mutating_tools=verified_mutating_tools,
                 rejected_mutators=rejected_mutators,
             ):
-                final_text = _summarize_verified_actions(verified_successes, [])
+                mode: ResponseMode = "read_only" if direct_answer else "verified_mutation"
+                final_text = direct_answer or _summarize_verified_actions(verified_successes, [])
                 await self._emit(events, on_event, MessageDeltaEvent(text=final_text))
                 await self._emit(
                     events,
                     on_event,
                     TurnCompletedEvent(
                         outcome="final_answer",
-                        response_mode="verified_mutation",
+                        response_mode=mode,
                         tool_calls=tool_calls_used,
                         final_text=final_text,
                     ),
                 )
                 return AgentTurnResult(
                     outcome="final_answer",
-                    response_mode="verified_mutation",
+                    response_mode=mode,
                     final_text=final_text,
                     events=events,
                     tool_records=tool_records,
